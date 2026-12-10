@@ -92,9 +92,14 @@ Pantalla **Historial** en el menú (`#/historial?empleado=ID`), también desde l
 Pestaña **Kárdex** (`#/kardex?empleado=ID`) con el expediente de cada trabajador.
 - Categorías: historia laboral, incidencias y ausencias, notas y sanciones, documentos. Línea de tiempo con filtros, resumen anual de incidencias y «Mostrar anulados». La lógica pura (`armarKardex`, `validarEventoKardex`, `resumenKardex`) está en `docs/panel/logic.js`, con pruebas.
 - Permisos: dueño, admin y supervisor (de sus sedes) ven y agregan; solo dueño y admin anulan, con motivo. Eventos inmutables por trigger; bitácora en cada cambio. Documentos en el bucket privado `kardex`.
-- Migración `supabase/migrations/20261120000100_kardex_empleado.sql`: el SQL se validó en la base real dentro de una transacción que se revirtió (restricciones, trigger de inmutabilidad y políticas). **Pendiente: aplicarla** en el SQL Editor.
+- Migración `supabase/migrations/20261120000100_kardex_empleado.sql`: el SQL se validó en la base real dentro de una transacción que se revirtió (restricciones, trigger de inmutabilidad y políticas). Aplicada en la base real el 2026-11-20 (sin filas, bucket `kardex` creado, sin avisos nuevos de seguridad).
 - Probado con jsdom (ver, agregar incidencia, subir documento, anular, enlace desde Equipo). **Sin probar:** en un navegador con datos reales, ni la subida real a Storage.
 - Ideas para después: saldo de vacaciones por antigüedad (LFT), exportar el kárdex a PDF, avisos de documentos por vencer, borrado automático por política de retención.
+
+## Fase 9: ajustes de uso (versiones 2.1.1 a 2.1.5)
+- **2.1.1–2.1.2:** subir documentos del kárdex con foto; la cámara se abre dentro de la página (`getUserMedia`) porque Chrome de escritorio ignora `capture`. Sin probar en hardware real.
+- **2.1.3–2.1.4:** Historial (y Kárdex en pantallas anchas) con una fila horizontal por registro; en el celular el Historial también ocupa una sola fila y «Corregir» es solo el icono.
+- **2.1.5:** Administrar → Lugares: el dueño o administrador decide si se pide y guarda la selfie (empresa y, por sede, «Igual que la empresa», «Sí» o «No»). El servidor ya soportaba `selfie_requerida` en empresa, sede y empleado; falta la opción por empleado en el panel.
 
 ## Decisiones pendientes
 1. ~~RH~~ Resuelto: RH = administrador de la empresa. Falta decidir quién será administrador de la plataforma (ver Fase 2).

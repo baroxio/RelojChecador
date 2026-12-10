@@ -2,7 +2,7 @@
 
 Control de asistencia por WhatsApp para empresas mexicanas. El empleado registra entrada, salida y pausas desde su WhatsApp (con ubicación y selfie); el dueño o supervisor lo ve y lo corrige en un panel web instalable.
 
-Versión del panel: **2.1.5**. Actualizado: 2026-11-20. Este documento resume cómo está armado hoy; el detalle de cada parte está en los documentos enlazados al final.
+Versión del panel: **2.1.5**. Actualizado: 2026-12-10. Este documento resume cómo está armado hoy; el detalle de cada parte está en los documentos enlazados al final.
 
 ![Mapa de tecnologías](img/mapa-tecnologias.svg)
 
@@ -36,7 +36,7 @@ El proyecto de Supabase es `bclmvyifdxalnfxzjmyj`.
 1. El empleado escribe `entrada`, `salida`, `pausa` o toca un botón del menú.
 2. Meta manda un POST firmado (HMAC) a `whatsapp-webhook`. Si la firma no coincide, responde 401.
 3. La función guarda el mensaje en `mensajes_whatsapp` (el `wamid` es único: un reenvío no duplica).
-4. El bot pide la **ubicación**; se valida contra las geocercas activas de la sede (distancia haversine). Si la sede lo exige, pide **selfie**.
+4. El bot pide la **ubicación**; se valida contra las geocercas activas de la sede (distancia haversine). Si la selfie está activada (la decide el dueño o administrador en Administrar → Lugares, por empresa o por sede), pide **selfie**; si no, registra sin pedirla y no guarda ninguna foto.
 5. Se inserta en `registros` (inmutable) con la hora del servidor y la hora del mensaje, y se confirma por WhatsApp.
 6. Un empleado marcado `sin_geocerca` puede registrar desde cualquier lugar; el registro queda anotado como fuera de geocerca.
 
@@ -90,7 +90,7 @@ Decisiones que conviene recordar:
 | Rol | Puede |
 |---|---|
 | Administrador de plataforma | Crear empresas y sus dueños. |
-| Dueño / admin | Todo en su empresa: usuarios, sedes, geocercas, horarios, empleados, correcciones. |
+| Dueño / admin | Todo en su empresa: usuarios, sedes, geocercas, horarios, empleados, correcciones, anular eventos del kárdex y decidir si se pide y guarda la selfie. |
 | Supervisor | Ver y corregir solo las sedes que se le asignan; ver y agregar kárdex de esas sedes. |
 
 - RLS en todas las tablas; el supervisor ve solo sus sedes.
@@ -135,8 +135,13 @@ Los mensajes de servicio (respuestas dentro de las 24 h posteriores a un mensaje
 - Instalar el respaldo diario al NAS (`docs/respaldos.md`).
 - Probar el alta de un empleado de punta a punta en el número real (David Rodríguez y Verónica Velasco siguen «Invitado»).
 - Confirmar que el nombre para mostrar de WhatsApp quedó aprobado por Meta.
-- **Revocar los tokens que se pegaron en el chat durante las pruebas** (token del usuario de sistema de Meta y token del CLI de Supabase) antes de usar el sistema en producción.
+- Definir la **política de retención de las selfies** (cuánto tiempo se guardan y borrado automático); es lo que más espacio ocupa.
 - Opcionales: reporte para la STPS, horas extra, días festivos, recrear la plantilla `alta_empleado` en la cuenta nueva.
+
+### Ideas evaluadas, aún sin hacer
+- **Capacidad:** con el plan gratis de Supabase (1 GB de archivos) el límite real son las selfies: unos 30 a 50 empleados con selfie en cada registro, salvo que se borren o se apague la selfie. El plan Pro soporta cientos o miles. Cifras estimadas, no medidas.
+- **Reconocimiento facial:** hoy la selfie solo es evidencia, no se compara con nada. Compararla con una foto de referencia (por ejemplo con AWS Rekognition) exigiría consentimiento expreso y actualizar el aviso de privacidad (dato biométrico, LFPDPPP). Decisión: por ahora se queda como está.
+- **Dejar de depender del NAS:** el panel (archivos estáticos) puede pasar a Cloudflare Pages y el respaldo a GitHub Actions; la base, el login, los archivos y las funciones ya están en Supabase.
 
 ## 9. Versiones del panel
 
@@ -144,10 +149,10 @@ La versión se ve en el panel, en **Cuenta → Versión de la aplicación**, y v
 
 | Versión | Fecha | Qué trae |
 |---|---|---|
-| **2.1.2** | 2026-11-20 | Kárdex: la cámara ahora se abre dentro de la página (vista en vivo y botón «Capturar»), así funciona también en computadora; en la 2.1.1 solo abría el selector de archivos en Chrome de escritorio. Si el navegador no ofrece cámara, se usa el selector con captura. |
-| **2.1.3** | 2026-11-20 | Historial y Kárdex por trabajador: cada registro se muestra en una sola línea horizontal (en pantallas anchas) en lugar de una tarjeta de varias líneas; en el celular se acomoda en varias líneas. |
-| **2.1.4** | 2026-11-20 | Historial: cada registro ocupa una sola fila también en el celular (el texto se recorta con «…» y «Corregir» queda como botón con icono). |
 | **2.1.5** | 2026-12-10 | Administrar → Lugares: el dueño o administrador decide si se pide y guarda la selfie, para toda la empresa y/o por sede («Igual que la empresa», «Sí» o «No»). Si se apaga, el bot ya no pide la foto y no se guarda ninguna; los registros anteriores conservan la suya. El supervisor no ve esta opción. |
+| **2.1.4** | 2026-11-20 | Historial: cada registro ocupa una sola fila también en el celular (el texto se recorta con «…» y «Corregir» queda como botón con icono). |
+| **2.1.3** | 2026-11-20 | Historial y Kárdex por trabajador: cada registro se muestra en una sola línea horizontal (en pantallas anchas) en lugar de una tarjeta de varias líneas; en el celular se acomoda en varias líneas. |
+| **2.1.2** | 2026-11-20 | Kárdex: la cámara ahora se abre dentro de la página (vista en vivo y botón «Capturar»), así funciona también en computadora; en la 2.1.1 solo abría el selector de archivos en Chrome de escritorio. Si el navegador no ofrece cámara, se usa el selector con captura. |
 | **2.1.1** | 2026-11-20 | Kárdex: al subir un documento se puede **tomar la foto con la cámara** del dispositivo (además de elegir un PDF o imagen). |
 | **2.1.0** | 2026-11-20 | **Kárdex por empleado:** historia laboral, incidencias y ausencias, notas y sanciones, y documentos (PDF o imagen) con anulación auditada. Tabla `kardex_eventos`, bucket `kardex` y migración `20261120000100`. |
 | **2.0.3** | 2026-11-15 | Arreglo: «Versión de la aplicación» en Cuenta ya no se queda en «desconocida» tras una recarga forzada (se la pide al service worker aunque no controle la página y, si no contesta, la lee de `sw.js`). |
