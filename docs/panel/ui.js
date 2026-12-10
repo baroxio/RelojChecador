@@ -1953,21 +1953,51 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
     estado.sedes = (await q(sb.from("sedes").select("id,nombre,zona_horaria,activa").eq("empresa_id", eid()).order("nombre"))).filter((x) => x.activa);
   }
 
+  function selectorSelfie(valor, idCampo, conHeredar) {
+    const actual = valor === true ? "si" : valor === false ? "no" : "heredar";
+    return h("select", { class: "entrada", id: idCampo },
+      ...(conHeredar ? [h("option", { value: "heredar", selected: actual === "heredar" }, "Igual que la empresa")] : []),
+      h("option", { value: "si", selected: actual === "si" }, "Sí, pedir y guardar la selfie"),
+      h("option", { value: "no", selected: actual === "no" }, "No pedir selfie"));
+  }
+
   async function pintarLugares(zona, ctx) {
+    const zonaSelfie = h("div", {});
     const lista = h("div", {});
     const espacioForm = h("div", {});
     zona.replaceChildren(
       h("p", { class: "nota", style: "margin-bottom:.75rem" }, "Cada sede tiene su zona horaria y una o más geocercas. Por WhatsApp solo se acepta un registro hecho dentro de una geocerca activa."),
       h("div", { class: "formulario__acciones", style: "margin-bottom:.75rem" },
         h("button", { class: "boton boton--primario", type: "button", onclick: () => formularioSede() }, icono("agregar"), "Agregar sede")),
-      espacioForm, lista);
+      zonaSelfie, espacioForm, lista);
     let sedes = []; let geocercas = [];
+
+    // Selfie: solo dueño y administrador deciden si se pide (y por tanto si se guarda).
+    async function pintarSelfieEmpresa() {
+      try {
+        const emp = await q(sb.from("empresas").select("selfie_requerida").eq("id", eid()).single());
+        const sel = selectorSelfie(emp.selfie_requerida, "emp-selfie", false);
+        const guardarS = h("button", { class: "boton boton--secundario boton--chico", type: "button",
+          onclick: async () => {
+            guardarS.disabled = true; guardarS.setAttribute("aria-busy", "true");
+            try { await q(sb.from("empresas").update({ selfie_requerida: sel.value === "si" }).eq("id", eid())); avisar("Listo: se guardó la opción de la selfie."); }
+            catch (err) { avisar(mensajeDeError(err), "error"); }
+            guardarS.disabled = false; guardarS.removeAttribute("aria-busy");
+          } }, "Guardar");
+        zonaSelfie.replaceChildren(h("div", { class: "formulario", style: "margin-bottom:.75rem" },
+          h("h3", {}, "Selfie en cada registro"),
+          h("div", { class: "campo" }, h("label", { for: "emp-selfie" }, "¿Pedir y guardar la selfie?"), sel,
+            h("small", {}, "Si dices «No», el bot ya no pide la foto y no se guarda ninguna. Los registros anteriores conservan la suya. Cada sede puede cambiarlo.")),
+          h("div", { class: "formulario__acciones" }, guardarS)));
+      } catch (err) { zonaSelfie.replaceChildren(); }
+    }
+    pintarSelfieEmpresa();
 
     async function cargar() {
       lista.replaceChildren(esqueletos(2));
       try {
         [sedes, geocercas] = await Promise.all([
-          q(sb.from("sedes").select("id,nombre,direccion,zona_horaria,activa").eq("empresa_id", eid()).order("nombre")),
+          q(sb.from("sedes").select("id,nombre,direccion,zona_horaria,activa,selfie_requerida").eq("empresa_id", eid()).order("nombre")),
           q(sb.from("geocercas").select("id,sede_id,nombre,lat,lng,radio_m,activa").eq("empresa_id", eid()).order("creado_at")),
         ]);
         await refrescarSedes();
@@ -2029,12 +2059,13 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
       const nombre = h("input", { class: "entrada", id: `sn-${s.id}`, value: s.nombre, autocomplete: "off" });
       const direccion = h("input", { class: "entrada", id: `sdir-${s.id}`, value: s.direccion ?? "", autocomplete: "off" });
       const zonaH = selectorZona(s.zona_horaria, `sz-${s.id}`);
+      const selfieS = selectorSelfie(s.selfie_requerida, `ss-${s.id}`, true);
       const guardar = h("button", { class: "boton boton--primario boton--chico", type: "button",
         onclick: async () => {
           if (nombre.value.trim().length < 2) { avisar("Escribe el nombre de la sede.", "error"); return; }
           guardar.setAttribute("aria-busy", "true"); guardar.disabled = true;
           try {
-            await q(sb.from("sedes").update({ nombre: nombre.value.trim(), direccion: direccion.value.trim() || null, zona_horaria: zonaH.value }).eq("id", s.id));
+            await q(sb.from("sedes").update({ nombre: nombre.value.trim(), direccion: direccion.value.trim() || null, zona_horaria: zonaH.value, selfie_requerida: selfieS.value === "heredar" ? null : selfieS.value === "si" }).eq("id", s.id));
             avisar("Sede guardada."); await cargar();
           } catch (err) { avisar(err?.code === "23505" ? "Ya tienes una sede con ese nombre." : mensajeDeError(err), "error"); guardar.removeAttribute("aria-busy"); guardar.disabled = false; }
         } }, "Guardar sede");
@@ -2056,6 +2087,7 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
           h("div", { class: "campo" }, h("label", { for: `sn-${s.id}` }, "Nombre"), nombre),
           h("div", { class: "campo" }, h("label", { for: `sdir-${s.id}` }, "Dirección (opcional)"), direccion)),
         h("div", { class: "campo", style: "max-width:26rem" }, h("label", { for: `sz-${s.id}` }, "Zona horaria"), zonaH),
+        h("div", { class: "campo", style: "max-width:26rem" }, h("label", { for: `ss-${s.id}` }, "Selfie en esta sede"), selfieS),
         h("div", { class: "formulario__acciones" }, guardar, alterna, eliminar),
         h("h3", { class: "seccion" }, "Geocercas"), zonaGeo));
       pintarGeocercas(s, propias, zonaGeo);

@@ -279,7 +279,7 @@ assert.match(document.getElementById("avisos").textContent, /Registro corregido/
 await esperar(30);
 const fAgr = document.getElementById("ha-tipo").closest("form");
 document.getElementById("ha-tipo").value = "salida";
-document.getElementById("ha-hora").value = "07:00";
+document.getElementById("ha-hora").value = "00:00"; // siempre en el pasado: la prueba no depende de la hora del día
 document.getElementById("ha-motivo").value = "Olvidó checar la salida";
 fAgr.dispatchEvent(new dom.window.Event("submit", { cancelable: true, bubbles: true }));
 await esperar(120);
@@ -444,6 +444,15 @@ document.getElementById("ns-nombre").closest("form").dispatchEvent(new dom.windo
 const sedeNueva = llamadas.find((c) => c[0] === "insert" && c[1] === "sedes");
 assert.ok(sedeNueva && sedeNueva[2].nombre === "Bodega Norte" && sedeNueva[2].zona_horaria === "America/Hermosillo");
 console.log("OK Lugares: sede nueva y geocerca con validación");
+
+// Selfie: la empresa y cada sede pueden apagarla (solo dueño/administrador llegan aquí)
+const selEmpresa = document.getElementById("emp-selfie");
+assert.ok(selEmpresa, "se ve la opción de selfie de la empresa");
+selEmpresa.value = "no";
+[...document.querySelectorAll("button")].find((b) => b.textContent === "Guardar" && b.closest("div.formulario")?.querySelector("#emp-selfie")).click(); await esperar(100);
+const updEmp = llamadas.find((c) => c[0] === "update" && c[1] === "empresas" && "selfie_requerida" in c[2]);
+assert.ok(updEmp && updEmp[2].selfie_requerida === false, "guarda selfie_requerida=false en la empresa");
+console.log("OK Lugares: la empresa puede dejar de pedir selfie");
 
 // 5d-ter. Horarios
 [...document.querySelectorAll("button")].find((b) => b.textContent === "Horarios").click();
