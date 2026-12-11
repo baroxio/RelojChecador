@@ -483,3 +483,30 @@ test("kárdex: resumen anual de incidencias", () => {
   assert.equal(r.dias.vacaciones, 5);
   assert.equal(r.eventos.vacaciones, 1);
 });
+
+import { validarRespaldo, lotesDeFilas, nombreArchivoRespaldo, TABLAS_RESPALDO } from "./logic.js";
+
+test("respaldo por archivo: validar el archivo", () => {
+  const ok = { formato: "relojchecador-respaldo", version: 1, creado: "2026-12-11T10:00:00Z", empresa: { id: "e1", nombre: "MOBA" }, tablas: { empleados: [{ id: "a" }], registros: [{ id: "r" }, { id: "s" }] } };
+  const v = validarRespaldo(ok, "e1");
+  assert.equal(v.ok, true);
+  assert.equal(v.conteos.registros, 2);
+  assert.equal(v.conteos.sedes, 0, "las secciones que faltan cuentan 0");
+  assert.match(validarRespaldo({ ...ok, formato: "otro" }, "e1").error, /no es un respaldo/);
+  assert.match(validarRespaldo(null, "e1").error, /no es un respaldo/);
+  assert.match(validarRespaldo({ ...ok, version: 9 }, "e1").error, /versión/);
+  assert.match(validarRespaldo(ok, "e2").error, /otra empresa.*MOBA/);
+  assert.match(validarRespaldo({ ...ok, tablas: { registros: "no" } }, "e1").error, /Registros de checada/);
+  assert.match(validarRespaldo({ ...ok, tablas: { registros: [1] } }, "e1").error, /dañado/);
+  assert.match(validarRespaldo({ ...ok, tablas: null }, "e1").error, /incompleto/);
+  assert.deepEqual(TABLAS_RESPALDO.slice(0, 2), ["sedes", "geocercas"]);
+  assert.ok(TABLAS_RESPALDO.indexOf("empleados") < TABLAS_RESPALDO.indexOf("registros") && TABLAS_RESPALDO.indexOf("registros") < TABLAS_RESPALDO.indexOf("correcciones"));
+});
+
+test("respaldo por archivo: lotes y nombre del archivo", () => {
+  assert.deepEqual(lotesDeFilas([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+  assert.deepEqual(lotesDeFilas([], 2), []);
+  assert.equal(nombreArchivoRespaldo("Muebles & Banquetes «MOBA»", "2026-12-11T10:00:00Z"), "respaldo_muebles-banquetes-moba_2026-12-11.json");
+  assert.equal(nombreArchivoRespaldo("Café Ñandú", "2026-12-11"), "respaldo_cafe-nandu_2026-12-11.json");
+  assert.equal(nombreArchivoRespaldo("***", "2026-12-11"), "respaldo_empresa_2026-12-11.json");
+});

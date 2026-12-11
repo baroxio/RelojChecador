@@ -2,7 +2,7 @@
 
 Control de asistencia por WhatsApp para empresas mexicanas. El empleado registra entrada, salida y pausas desde su WhatsApp (con ubicación y selfie); el dueño o supervisor lo ve y lo corrige en un panel web instalable.
 
-Versión del panel: **2.1.5**. Actualizado: 2026-12-11. Este documento resume cómo está armado hoy; el detalle de cada parte está en los documentos enlazados al final.
+Versión del panel: **2.2.0**. Actualizado: 2026-12-11. Este documento resume cómo está armado hoy; el detalle de cada parte está en los documentos enlazados al final.
 
 ![Mapa de tecnologías](img/mapa-tecnologias.svg)
 
@@ -122,6 +122,7 @@ Los mensajes de servicio (respuestas dentro de las 24 h posteriores a un mensaje
 | Acción `administrar` | `tests/funciones/administrar.prueba.mjs` |
 | Esquema y RLS | `supabase/tests/esquema_prueba.sql` (en el SQL Editor) |
 | Respaldo | `bash tests/respaldo/prueba.sh` |
+| Restaurar por archivo | `cd tests/importar && node prueba.mjs` (PGlite, Postgres real sin instalar nada; requiere `npm install @electric-sql/pglite`) |
 
 ## 7. Operación diaria
 
@@ -148,6 +149,7 @@ La versión se ve en el panel, en **Cuenta → Versión de la aplicación**, y v
 
 | Versión | Fecha | Qué trae |
 |---|---|---|
+| **2.2.0** | 2026-12-11 | Administrar → **Respaldo**: el dueño o administrador descarga un archivo (`.json`) con empleados, registros, correcciones, horarios, sedes y kárdex de su empresa, para guardarlo en una PC o USB, y puede **restaurarlo** desde ese archivo. Restaurar solo agrega lo que falta (nunca cambia ni borra) y se puede repetir. El archivo lleva una huella que detecta si se dañó. No incluye selfies, adjuntos del kárdex ni usuarios del panel. Requiere la migración `20261211000200` (función `importar_respaldo`). |
 | 2.1.5+ | 2026-12-11 | Sin cambio de versión del panel: la selfie queda **apagada por defecto** en todas las empresas (migración `20261211000100`); cada empresa la activa si la pide. |
 | **2.1.5** | 2026-12-10 | Administrar → Lugares: el dueño o administrador decide si se pide y guarda la selfie, para toda la empresa y/o por sede («Igual que la empresa», «Sí» o «No»). Si se apaga, el bot ya no pide la foto y no se guarda ninguna; los registros anteriores conservan la suya. El supervisor no ve esta opción. |
 | **2.1.4** | 2026-11-20 | Historial: cada registro ocupa una sola fila también en el celular (el texto se recorta con «…» y «Corregir» queda como botón con icono). |
@@ -169,7 +171,7 @@ La versión se ve en el panel, en **Cuenta → Versión de la aplicación**, y v
 | [`esquema-bd.md`](esquema-bd.md) | Esquema de la base y decisiones. |
 | [`webhook-whatsapp.md`](webhook-whatsapp.md) | Flujo del bot y de las funciones. |
 | [`despliegue-nas.md`](despliegue-nas.md) | Panel en el NAS y acceso desde fuera. |
-| [`respaldos.md`](respaldos.md) | Respaldo diario al NAS. |
+| [`respaldos.md`](respaldos.md) | Respaldo diario al NAS y respaldo por archivo desde el panel. |
 | [`arquitectura.md`](arquitectura.md) | Mapas anteriores del sistema y de la infraestructura. |
 | [`hoja-de-ruta-panel.md`](hoja-de-ruta-panel.md) | Avance del panel. |
 | [`../PRODUCT.md`](../PRODUCT.md), [`../DESIGN.md`](../DESIGN.md) | Producto y diseño. |

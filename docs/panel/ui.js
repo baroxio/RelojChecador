@@ -8,6 +8,7 @@ import {
   PERIODOS, ETIQUETA_ESTADO_DIA, ENCABEZADOS_CSV_RESUMEN, ENCABEZADOS_CSV_DETALLE, aCSV, errorDePeriodo, filasCSVDetalle, filasCSVResumen, formatearHoras, periodoPredefinido, reporteAsistencia, sumarDias, totalesGenerales,
   CATEGORIAS_KARDEX, TIPOS_KARDEX, TIPOS_CON_CAMBIO, armarKardex, diasDeRango, etiquetaKardex, filtrarKardex, resumenKardex, rutaArchivoKardex, validarEventoKardex,
   NOMBRES_DIA, ZONAS_HORARIAS_MX, diferenciasEmpleado, validarDatosEmpleado, errorDeGeocerca, errorDeHorario, parsearCoordenadas, parsearVigencia, planearCambioHorario, resumenHorario,
+  FORMATO_RESPALDO, VERSION_RESPALDO, TABLAS_RESPALDO, ETIQUETA_TABLA_RESPALDO, lotesDeFilas, nombreArchivoRespaldo, validarRespaldo,
 } from "./logic.js";
 import { crearXlsx } from "./xlsx.js";
 
@@ -1721,7 +1722,7 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
     const verUsuarios = puedeAdministrar();
     const verEmpresas = estado.plataforma;
     const opciones = [];
-    if (verUsuarios) opciones.push(["usuarios", "Usuarios", pintarUsuarios], ["lugares", "Lugares", pintarLugares], ["horarios", "Horarios", pintarHorarios]);
+    if (verUsuarios) opciones.push(["usuarios", "Usuarios", pintarUsuarios], ["lugares", "Lugares", pintarLugares], ["horarios", "Horarios", pintarHorarios], ["respaldo", "Respaldo", pintarRespaldo]);
     if (verEmpresas) opciones.push(["empresas", "Empresas", pintarEmpresas]);
     let pestana = ctx.parametros?.get("p");
     if (!opciones.some(([id]) => id === pestana)) pestana = opciones[0][0];
@@ -2199,6 +2200,121 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
   }
 
   // ---------- Horarios ----------
+  // ---------- Respaldo por archivo ----------
+  const sha256Hex = async (texto) => {
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(texto));
+    return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  };
+  const leerTexto = (archivo) => archivo.text ? archivo.text() : new Promise((ok, mal) => {
+    const lector = new FileReader();
+    lector.onload = () => ok(String(lector.result));
+    lector.onerror = () => mal(lector.error);
+    lector.readAsText(archivo);
+  });
+
+  async function pintarRespaldo(zona, ctx) {
+    const estadoExp = h("p", { class: "nota", role: "status", "aria-live": "polite" });
+    const estadoImp = h("div", { role: "status", "aria-live": "polite" });
+    const entrada = h("input", { id: "archivo-respaldo", type: "file", accept: ".json,application/json" });
+    const botonExportar = h("button", { class: "boton boton--primario", type: "button" }, "Descargar respaldo");
+    const botonRestaurar = h("button", { class: "boton boton--primario", type: "button", disabled: true }, "Restaurar");
+    let leido = null;
+
+    async function exportar() {
+      botonExportar.disabled = true; botonExportar.setAttribute("aria-busy", "true");
+      try {
+        const empresa = await q(sb.from("empresas").select("id,nombre,conservacion_meses").eq("id", eid()).single());
+        const tablas = {};
+        for (const t of TABLAS_RESPALDO) {
+          estadoExp.textContent = `Descargando: ${ETIQUETA_TABLA_RESPALDO[t].toLowerCase()}…`;
+          if (t === "horario_dias") {
+            const ids = (tablas.horarios ?? []).map((x) => x.id);
+            const filas = [];
+            for (const grupo of lotesDeFilas(ids, 100)) filas.push(...await todasLasFilas(() => sb.from(t).select("*").in("horario_id", grupo).order("id")));
+            tablas[t] = filas;
+          } else {
+            tablas[t] = await todasLasFilas(() => sb.from(t).select("*").eq("empresa_id", eid()).order("id"));
+          }
+        }
+        const creado = new Date().toISOString();
+        const archivo = { formato: FORMATO_RESPALDO, version: VERSION_RESPALDO, creado, empresa: { id: empresa.id, nombre: empresa.nombre }, sha256: await sha256Hex(JSON.stringify(tablas)), tablas };
+        const nombre = nombreArchivoRespaldo(empresa.nombre, creado);
+        descargarArchivo(nombre, JSON.stringify(archivo), "application/json");
+        estadoExp.textContent = `Listo: se descargó ${nombre} (${tablas.registros.length} ${tablas.registros.length === 1 ? "registro" : "registros"}, ${tablas.empleados.length} ${tablas.empleados.length === 1 ? "empleado" : "empleados"}). Guárdalo en tu computadora o en una USB.`;
+      } catch (err) { estadoExp.textContent = ""; avisar(mensajeDeError(err), "error"); }
+      botonExportar.disabled = false; botonExportar.removeAttribute("aria-busy");
+    }
+    botonExportar.onclick = exportar;
+
+    function resumenArchivo(v) {
+      const filas = TABLAS_RESPALDO.filter((t) => v.conteos[t]).map((t) => h("li", {}, `${ETIQUETA_TABLA_RESPALDO[t]}: ${v.conteos[t]}`));
+      const fecha = v.creado ? new Date(v.creado).toLocaleString("es-MX", { dateStyle: "long", timeStyle: "short" }) : "fecha desconocida";
+      return h("div", { class: "formulario" },
+        h("p", {}, h("strong", {}, "Archivo correcto. "), `Respaldo de ${v.empresa.nombre ?? "la empresa"}. Hecho el ${fecha}`),
+        filas.length ? h("ul", { class: "nota" }, filas) : h("p", { class: "nota" }, "El archivo no trae datos."),
+        h("p", { class: "nota" }, "Restaurar solo agrega lo que falta. No cambia ni borra nada de lo que ya hay, y puedes repetirlo sin riesgo."));
+    }
+
+    entrada.onchange = async () => {
+      leido = null; botonRestaurar.disabled = true; estadoImp.replaceChildren();
+      const archivo = entrada.files?.[0];
+      if (!archivo) return;
+      try {
+        let obj;
+        try { obj = JSON.parse(await leerTexto(archivo)); } catch { throw new Error("No se pudo leer el archivo. ¿Es un respaldo de RelojChecador (.json)?"); }
+        const v = validarRespaldo(obj, eid());
+        if (!v.ok) throw new Error(v.error);
+        if (obj.sha256 !== await sha256Hex(JSON.stringify(obj.tablas))) throw new Error("El archivo está dañado o fue modificado: su huella no coincide. Usa otra copia.");
+        leido = obj;
+        estadoImp.replaceChildren(resumenArchivo(v));
+        botonRestaurar.disabled = false;
+      } catch (err) { estadoImp.replaceChildren(h("div", { class: "aviso-bloque aviso-bloque--error" }, err.message)); }
+    };
+
+    botonRestaurar.onclick = async () => {
+      if (!leido) return;
+      botonRestaurar.disabled = true; entrada.disabled = true; botonRestaurar.setAttribute("aria-busy", "true");
+      const progreso = h("p", { class: "nota" });
+      const resultado = [];
+      estadoImp.append(progreso);
+      try {
+        for (const t of TABLAS_RESPALDO) {
+          const filas = leido.tablas[t] ?? [];
+          let agregadas = 0;
+          for (const [i, lote] of lotesDeFilas(filas, 500).entries()) {
+            progreso.textContent = `Restaurando ${ETIQUETA_TABLA_RESPALDO[t].toLowerCase()}… (${Math.min((i + 1) * 500, filas.length)} de ${filas.length})`;
+            const r = await q(sb.rpc("importar_respaldo", { p_empresa: eid(), p_tabla: t, p_filas: lote }));
+            agregadas += r?.agregadas ?? 0;
+          }
+          if (filas.length) resultado.push([t, filas.length, agregadas]);
+        }
+        const nuevas = resultado.reduce((a, [, , n]) => a + n, 0);
+        progreso.remove();
+        estadoImp.append(h("div", { class: "formulario" },
+          h("p", {}, h("strong", {}, nuevas ? `Listo: se agregaron ${nuevas} datos que faltaban.` : "Listo: no faltaba nada, todo ya estaba en el sistema.")),
+          h("ul", { class: "nota" }, resultado.map(([t, total, n]) => h("li", {}, `${ETIQUETA_TABLA_RESPALDO[t]}: ${n} nuevas, ${total - n} ya estaban`)))));
+        avisar("Restauración terminada.");
+      } catch (err) {
+        progreso.remove();
+        estadoImp.append(h("div", { class: "aviso-bloque aviso-bloque--error" }, `La restauración se detuvo: ${mensajeDeError(err)} Lo que ya se agregó se queda; puedes volver a intentarlo y continuará donde quedó.`));
+      }
+      entrada.disabled = false; botonRestaurar.removeAttribute("aria-busy"); botonRestaurar.disabled = false;
+    };
+
+    zona.replaceChildren(
+      h("div", { class: "formulario", style: "margin-bottom:.75rem" },
+        h("h3", {}, "Descargar un respaldo"),
+        h("p", { class: "nota" }, "Baja un archivo con los empleados, registros de checada, correcciones, horarios, sedes y kárdex de tu empresa. Guárdalo en tu computadora o en una USB; haz uno cada semana o cada mes y conserva al menos dos copias en lugares distintos."),
+        h("p", { class: "nota" }, "No incluye las selfies, los documentos adjuntos del kárdex ni los usuarios del panel. El archivo contiene datos personales: guárdalo con cuidado."),
+        h("div", { class: "formulario__acciones" }, botonExportar), estadoExp),
+      h("div", { class: "formulario" },
+        h("h3", {}, "Restaurar desde un archivo"),
+        h("p", { class: "nota" }, "Sirve si se borró algo por error o si necesitas recuperar datos de un respaldo. Elige el archivo y revisa el resumen antes de restaurar."),
+        h("div", { class: "campo" }, h("label", { for: "archivo-respaldo" }, "Archivo de respaldo (.json)"), entrada),
+        estadoImp,
+        h("div", { class: "formulario__acciones" }, botonRestaurar)));
+  }
+
   async function pintarHorarios(zona, ctx) {
     const lista = h("div", {});
     const espacioForm = h("div", {});

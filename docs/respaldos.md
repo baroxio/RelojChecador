@@ -12,6 +12,24 @@ Archivos: [`respaldo/respaldar.sh`](../respaldo/respaldar.sh) (el script), [`res
   RC_CONFIG=/volume1/Docker/relojchecador-respaldos/respaldo.env sh /volume1/Docker/relojchecadorwhatsapp/respaldo/respaldar.sh
   ```
 
+## Respaldo por archivo, desde el panel
+Además del respaldo diario al NAS, el dueño o administrador puede bajar un archivo cuando quiera y guardarlo en una computadora o en una USB. Está en **Administrar → Respaldo**.
+
+**Descargar.** Un botón genera `respaldo_<empresa>_<fecha>.json` con: sedes, geocercas, horarios, días festivos, empleados, horario de cada empleado, consentimientos, registros de checada, correcciones y kárdex (solo el texto). **No incluye** las selfies, los documentos adjuntos del kárdex, los usuarios del panel ni la bitácora: para eso sirve el respaldo del NAS. El archivo trae una huella (SHA-256) que permite saber si se dañó o alguien lo modificó. Contiene datos personales: guárdalo como guardarías la nómina.
+
+**Restaurar.** Se elige el archivo, el panel lo revisa (formato, empresa, huella) y muestra un resumen; solo entonces se puede pulsar **Restaurar**. Reglas:
+- **Solo agrega lo que falta.** Si un registro, empleado o sede ya existe (mismo identificador), se deja como está. Nunca cambia ni borra, por eso se puede repetir sin riesgo y no duplica registros ni bitácora.
+- Solo restaura en **la misma empresa** del archivo: uno de otra empresa se rechaza.
+- Va por lotes de 500 filas, en el orden de las dependencias (sedes → empleados → registros → correcciones). Cada lote es todo o nada; si se interrumpe, se vuelve a pulsar y continúa donde quedó.
+- Un usuario del panel que ya no exista (por ejemplo, quien creó un registro manual) se sustituye por quien restaura, y el original queda anotado en el motivo.
+- Los datos de la tabla `registros` siguen siendo inmutables: restaurar solo inserta.
+
+**Cuándo sirve y cuándo no.** Sirve para recuperar datos borrados por error o para tener una copia fuera de Supabase y del NAS. Si se perdiera todo el proyecto de Supabase, la recuperación completa sigue siendo el volcado del NAS (sección «Restaurar» de arriba): el archivo del panel solo restaura sobre una empresa que ya existe y tiene su dueño.
+
+**Plazo de conservación.** Los registros de checada y salida deben conservarse durante el último año de la relación laboral y hasta un año después de que termine. Estos archivos son una copia, no sustituyen que la base los conserve.
+
+**Técnico.** Función `public.importar_respaldo(p_empresa, p_tabla, p_filas)` (migración `20261211000200`), solo para dueño y administrador de la empresa; fuerza `empresa_id` a la empresa indicada y usa `on conflict do nothing`. Prueba: `cd tests/importar && node prueba.mjs` (9 comprobaciones contra un PostgreSQL real con PGlite: restaurar en una empresa vacía, repetir, usuarios inexistentes, otra empresa, permisos, lotes inválidos).
+
 ## Qué respalda
 
 | Qué | Dónde queda en el NAS | Contenido |

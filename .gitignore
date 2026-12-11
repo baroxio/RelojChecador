@@ -20,6 +20,7 @@ __pycache__/
 
 # Dependencias de las pruebas del panel
 tests/panel/node_modules
+tests/importar/node_modules
 tests/panel/package-lock.json
 
 # Capturas de revisión de diseño (Impeccable)

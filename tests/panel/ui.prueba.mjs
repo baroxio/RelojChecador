@@ -29,7 +29,7 @@ const datos = {
   registros_efectivos: [
     { empresa_id: "emp", origen: "registro", fuente_id: "r1", empleado_id: "e2", sede_id: "s1", tipo: "entrada", hora_efectiva: hace(30), hora_original: hace(30), canal: "whatsapp", senales: ["ubicacion_elegida", "foto_repetida"], medio_id: "med1", corregido: false },
   ],
-  registros: [{ id: "r1", lat: 20.6, lng: -103.4, distancia_m: 42, dentro_geocerca: true, medio_id: "med1", tipo: "entrada", ocurrido_at: hace(30), empleado_id: "e2" }],
+  registros: [{ id: "r1", empresa_id: "emp", lat: 20.6, lng: -103.4, distancia_m: 42, dentro_geocerca: true, medio_id: "med1", tipo: "entrada", ocurrido_at: hace(30), empleado_id: "e2" }],
   medios: [{ id: "med1", ruta_storage: "emp/e2/med1.jpg" }],
   horarios: [], horario_dias: [], empleado_horarios: [],
   plataforma_admins: [{ user_id: "u1" }],
@@ -72,13 +72,15 @@ function crearSb(sesion) {
       if (modo === "delete") { llamadas.push(["delete", nombre, filas.map((r) => r.id)]); datos[nombre] = (datos[nombre] ?? []).filter((r) => !filas.includes(r)); return { data: null, error: null }; }
       if (modo === "update") { llamadas.push(["update", nombre, carga]); filas.forEach((r) => Object.assign(r, carga)); return { data: null, error: null }; }
       if (rango) return { data: filas.slice(rango[0], rango[1] + 1), error: null };
+      if (unico && nombre === "empresas") return { data: filas[0] ?? null, error: null };
       return cabeza ? { data: null, count: filas.length, error: null } : { data: filas, error: null };
     }
     return b;
   }
   return {
     from: tabla,
-    rpc: async (n, a) => { llamadas.push(["rpc", n, a]); if (n === "miembros_de_empresa") return { data: datos.usuarios, error: null }; datos.correcciones.forEach((c) => { if (c.id === a.p_id) c.estado = a.p_aprobar ? "aprobada" : "rechazada"; }); return { data: null, error: null }; },
+    rpc: async (n, a) => { llamadas.push(["rpc", n, a]); if (n === "miembros_de_empresa") return { data: datos.usuarios, error: null };
+      if (n === "importar_respaldo") return { data: { tabla: a.p_tabla, recibidas: a.p_filas.length, agregadas: a.p_tabla === "sedes" ? 0 : a.p_filas.length, ya_existian: a.p_tabla === "sedes" ? a.p_filas.length : 0 }, error: null }; datos.correcciones.forEach((c) => { if (c.id === a.p_id) c.estado = a.p_aprobar ? "aprobada" : "rechazada"; }); return { data: null, error: null }; },
     auth: {
       getSession: async () => ({ data: { session: sesion } }),
       onAuthStateChange() {},
@@ -483,6 +485,52 @@ const asig = llamadas.find((c) => c[0] === "insert" && c[1] === "empleado_horari
 assert.ok(asig && asig[2].empleado_id === "e1" && asig[2].horario_id === datos.horarios[0].id && /^\[\d{4}-\d{2}-\d{2},\)$/.test(asig[2].vigencia));
 console.log("OK Equipo: horario por empleado");
 location.hash = "#/administrar"; window.dispatchEvent(new dom.window.Event("hashchange")); await esperar(100);
+
+// 5e. Respaldo por archivo: descargar y restaurar
+{
+  let descargado = null;
+  const crearOriginal = URL.createObjectURL;
+  URL.createObjectURL = (b) => { descargado = b; return crearOriginal.call(URL, b); };
+  [...document.querySelectorAll("button")].find((b) => b.textContent === "Respaldo").click(); await esperar(100);
+  assert.match(texto(), /Descargar un respaldo/);
+  assert.match(texto(), /Restaurar desde un archivo/);
+  [...document.querySelectorAll("button")].find((b) => b.textContent === "Descargar respaldo").click(); await esperar(300);
+  assert.ok(descargado, "se generó un archivo");
+  const contenido = await descargado.text();
+  const arch = JSON.parse(contenido);
+  assert.equal(arch.formato, "relojchecador-respaldo");
+  assert.equal(arch.empresa.id, "emp");
+  assert.ok(arch.tablas.empleados.length >= 3 && arch.tablas.registros.length >= 1, "trae empleados y registros");
+  assert.ok(!("miembros" in arch.tablas) && !("medios" in arch.tablas), "no incluye usuarios ni selfies");
+  assert.match(texto(), /Listo: se descargó respaldo_empresa-de-prueba_\d{4}-\d{2}-\d{2}\.json/);
+  URL.createObjectURL = crearOriginal;
+  console.log("OK Respaldo: se descarga un archivo con empleados y registros");
+
+  const elegir = async (texto_) => {
+    const entrada = document.getElementById("archivo-respaldo");
+    Object.defineProperty(entrada, "files", { value: [{ text: async () => texto_ }], configurable: true });
+    entrada.dispatchEvent(new dom.window.Event("change", { bubbles: true })); await esperar(100);
+  };
+  const botonRest = () => [...document.querySelectorAll("button")].find((b) => b.textContent === "Restaurar");
+  await elegir("esto no es json");
+  assert.match(texto(), /No se pudo leer el archivo/); assert.ok(botonRest().disabled);
+  await elegir(JSON.stringify({ ...arch, empresa: { id: "otra", nombre: "Otra Empresa" } }));
+  assert.match(texto(), /es de otra empresa/); assert.ok(botonRest().disabled);
+  await elegir(contenido.replace("Ana López", "Ana Lopez X"));
+  assert.match(texto(), /dañado o fue modificado/); assert.ok(botonRest().disabled);
+  await elegir(contenido);
+  assert.match(texto(), /Archivo correcto/); assert.match(texto(), /Empleados: \d+/);
+  assert.ok(!botonRest().disabled);
+  const antes = llamadas.length;
+  botonRest().click(); await esperar(200);
+  const imp = llamadas.slice(antes).filter((c) => c[0] === "rpc" && c[1] === "importar_respaldo");
+  assert.ok(imp.length >= 2 && imp.every((c) => c[2].p_empresa === "emp"), "restaura por lotes en la empresa activa");
+  const orden = imp.map((c) => c[2].p_tabla);
+  assert.ok(orden.indexOf("sedes") < orden.indexOf("empleados") && orden.indexOf("empleados") < orden.indexOf("registros"), "respeta el orden de dependencias");
+  assert.match(texto(), /Listo: se agregaron \d+ datos que faltaban/);
+  assert.match(texto(), /Sedes: 0 nuevas, \d+ ya estaban/);
+  console.log("OK Respaldo: valida el archivo y restaura por lotes en orden");
+}
 
 // 5e. Administrar: empresas (administrador de la plataforma)
 [...document.querySelectorAll("button")].find((b) => b.textContent === "Empresas").click();

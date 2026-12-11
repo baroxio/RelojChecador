@@ -852,3 +852,45 @@ export function resumenKardex(eventos, anio) {
 export function filtrarKardex(items, categoria = "todas", verAnulados = false) {
   return items.filter((i) => (categoria === "todas" || i.categoria === categoria) && (verAnulados || !i.anulado));
 }
+
+// ---------- Respaldo por archivo (Administrar > Respaldo) ----------
+export const FORMATO_RESPALDO = "relojchecador-respaldo";
+export const VERSION_RESPALDO = 1;
+/** Tablas del archivo, en el orden en que se restauran (cada una depende de las anteriores). */
+export const TABLAS_RESPALDO = ["sedes", "geocercas", "horarios", "horario_dias", "dias_festivos", "empleados", "empleado_horarios", "consentimientos", "registros", "correcciones", "kardex_eventos"];
+export const ETIQUETA_TABLA_RESPALDO = {
+  sedes: "Sedes", geocercas: "Geocercas", horarios: "Horarios", horario_dias: "Días de horario", dias_festivos: "Días festivos",
+  empleados: "Empleados", empleado_horarios: "Horario de cada empleado", consentimientos: "Consentimientos",
+  registros: "Registros de checada", correcciones: "Correcciones", kardex_eventos: "Kárdex",
+};
+
+/** Parte una lista en lotes del tamaño indicado. */
+export function lotesDeFilas(filas, tam = 500) {
+  const lotes = [];
+  for (let i = 0; i < filas.length; i += tam) lotes.push(filas.slice(i, i + tam));
+  return lotes;
+}
+
+/** Nombre del archivo: respaldo_empresa_2026-12-11.json (sin acentos ni símbolos). */
+export function nombreArchivoRespaldo(empresa, fechaISO) {
+  const base = String(empresa ?? "empresa").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "empresa";
+  return `respaldo_${base}_${String(fechaISO).slice(0, 10)}.json`;
+}
+
+/**
+ * Revisa un archivo de respaldo ya leído. No toca la base.
+ * Devuelve { ok: true, conteos, creado, empresa } o { ok: false, error } con un mensaje para el usuario.
+ */
+export function validarRespaldo(obj, empresaId) {
+  if (!obj || typeof obj !== "object" || obj.formato !== FORMATO_RESPALDO) return { ok: false, error: "Este archivo no es un respaldo de RelojChecador." };
+  if (obj.version !== VERSION_RESPALDO) return { ok: false, error: "Este respaldo es de una versión que este panel no sabe leer." };
+  if (!obj.tablas || typeof obj.tablas !== "object") return { ok: false, error: "El archivo está incompleto: no trae datos." };
+  if (obj.empresa?.id !== empresaId) return { ok: false, error: `Este respaldo es de otra empresa${obj.empresa?.nombre ? ` («${obj.empresa.nombre}»)` : ""}. Elige esa empresa para restaurarlo.` };
+  const conteos = {};
+  for (const t of TABLAS_RESPALDO) {
+    const filas = obj.tablas[t] ?? [];
+    if (!Array.isArray(filas) || filas.some((f) => !f || typeof f !== "object" || Array.isArray(f))) return { ok: false, error: `El archivo está dañado: la sección «${ETIQUETA_TABLA_RESPALDO[t]}» no se puede leer.` };
+    conteos[t] = filas.length;
+  }
+  return { ok: true, conteos, creado: obj.creado ?? null, empresa: obj.empresa };
+}
