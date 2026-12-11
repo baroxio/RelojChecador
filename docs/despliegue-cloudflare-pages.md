@@ -1,5 +1,7 @@
 # Panel en Cloudflare Pages
 
+**Estado (2026-12-11): publicado.** Proyecto `relojchecador` (`relojchecador-71q.pages.dev`), dominio `checador.moba.mx` activo. El CNAME `checador` antes apuntaba al túnel (`75861061-55bb-4fc3-b632-c8f552a1c1cd.cfargotunnel.com`); para volver al NAS se restaura ese valor con proxy. El contenedor del NAS queda como respaldo.
+
 El panel (archivos estáticos de `docs/`) se publica en Cloudflare Pages para no depender del NAS. La base, el login, los archivos y las funciones siguen en Supabase; el panel solo habla con Supabase desde el navegador.
 
 ## Qué ya está listo en el repo

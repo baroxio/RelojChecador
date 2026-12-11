@@ -22,9 +22,9 @@ El mapa es [`img/mapa-tecnologias.svg`](img/mapa-tecnologias.svg) (se abre en cu
 | Base de datos | PostgreSQL de Supabase con RLS | Supabase | Empresas, sedes, geocercas, empleados, registros, correcciones, bitácora. |
 | Archivos | Supabase Storage (bucket privado `selfies`) | Supabase | Selfies de cada registro; URL firmada para verlas. |
 | Inicio de sesión | Supabase Auth (correo y contraseña, JWT) | Supabase | Usuarios del panel. |
-| Panel | HTML + CSS + JavaScript sin framework ni compilación; PWA (`manifest`, `sw.js`); `supabase-js` y `qrcode-generator` en `docs/panel/vendor` | NAS | Hoy, equipo, historial por trabajador, reportes, correcciones, lugares, horarios, usuarios. |
-| Servidor del panel | nginx 1.27-alpine en Docker (solo lectura, solo GET/HEAD) | NAS Synology, puerto 8095 | Entrega los archivos estáticos de `docs/`. |
-| Acceso desde fuera | Cloudflare Tunnel (`moba-tunnel`) + DNS y TLS de Cloudflare | Cloudflare | `https://checador.moba.mx/panel/` sin abrir puertos del router. |
+| Panel | HTML + CSS + JavaScript sin framework ni compilación; PWA (`manifest`, `sw.js`); `supabase-js` y `qrcode-generator` en `docs/panel/vendor` | Cloudflare Pages | Hoy, equipo, historial por trabajador, reportes, correcciones, lugares, horarios, usuarios. |
+| Servidor del panel | **Cloudflare Pages** (proyecto `relojchecador`, carpeta `docs`, rama `main`; encabezados en `docs/_headers`) | Cloudflare | Entrega los archivos estáticos; cada push a `main` se publica solo. Desde 2026-12-11. |
+| Dominio | DNS y TLS de Cloudflare | Cloudflare | `https://checador.moba.mx/panel/` (CNAME `checador` → `relojchecador-71q.pages.dev`). |
 | Código y despliegue | Git, GitHub (`baroxio/RelojChecador`), GitHub Actions, Supabase CLI | GitHub | Pruebas y despliegue de las funciones. |
 | Respaldo | `respaldo/respaldar.sh` (pg_dump + copia S3 de selfies) | NAS | Respaldo diario. **Script listo, falta instalarlo.** |
 
@@ -51,7 +51,7 @@ Menú del empleado activo (lista de WhatsApp): Entrada, Salida, Pausa / regreso 
 Solo si existe el secreto `WHATSAPP_PLANTILLA_ALTA` la función además manda una plantilla de Meta (con costo). Sin ese secreto no se envía nada y no cuesta.
 
 ### 2.3 Panel
-Navegador → `checador.moba.mx` (Cloudflare) → nginx en el NAS → archivos estáticos. Después el navegador habla **directo con Supabase**: Auth para la sesión y la API REST con el JWT. Los permisos los aplica la base (RLS), no el NAS. Para crear usuarios, empresas o invitaciones llama a las Edge Functions.
+Navegador → `checador.moba.mx` (Cloudflare Pages) → archivos estáticos. Después el navegador habla **directo con Supabase**: Auth para la sesión y la API REST con el JWT. Los permisos los aplica la base (RLS), no el NAS. Para crear usuarios, empresas o invitaciones llama a las Edge Functions.
 
 ### 2.4 Historial y corrección de registros
 En **Historial** se elige a un trabajador y un rango de fechas (por defecto, 14 días) y se ven todos sus registros agrupados por día, con el canal, las señales y las correcciones que ya tuvo. El dueño, el administrador y el supervisor (solo de sus sedes) pueden:
@@ -71,7 +71,7 @@ Pestaña **Kárdex** junto a Historial (`#/kardex?empleado=ID`; también el bot�
 La línea de tiempo suma, sin duplicar, lo que el sistema ya sabía: fecha de ingreso, fecha de baja y asignaciones de horario (marcados «Automático»). Dueño, administrador y supervisor (solo de sus sedes) ven y agregan; **solo dueño y administrador anulan**, con motivo. Los eventos son inmutables (un trigger bloquea editar y borrar; solo se puede marcar «anulado»), y toda acción queda en `bitacora`. El rol «consulta» no ve el kárdex por llevar datos sensibles. Requiere la migración `20261120000100_kardex_empleado.sql`.
 
 ### 2.6 Despliegue
-- **Panel:** `git pull` en el NAS. Se sube `VERSION` en `docs/panel/sw.js` para que los teléfonos actualicen la app.
+- **Panel:** `git push` a `main`; Cloudflare Pages lo publica en 1–2 minutos. Se sube `VERSION` en `docs/panel/sw.js` para que los teléfonos actualicen la app. Para volver atrás: Cloudflare → Workers & Pages → `relojchecador` → Deployments → Rollback.
 - **Funciones:** un push a `main` que toque `supabase/functions/**` corre las pruebas y despliega por GitHub Actions. A mano: `supabase functions deploy <nombre> --project-ref bclmvyifdxalnfxzjmyj --yes` (el webhook con `--no-verify-jwt`).
 - **Base de datos:** las migraciones de `supabase/migrations` se aplican a mano (SQL Editor o CLI).
 
@@ -106,7 +106,7 @@ Decisiones que conviene recordar:
 | Meta / WhatsApp | WABA «MOBA Events» `2113542869525538`; Phone Number ID `1499860373203092` | La cuenta de mensajería lleva el método de pago (Visa, MXN). El usuario de sistema `relojchecador-bot` tiene control total sobre ella. |
 | Meta (pruebas) | WABA `1183723973343329`, número de prueba +1 555 642 8542 | Ya no es el que se usa. |
 | Supabase | Proyecto `bclmvyifdxalnfxzjmyj` | Funciones, base, Auth, Storage. |
-| Cloudflare | Túnel `moba-tunnel`, regla en `/volume1/Docker/cloudflared/config.yml` | `checador.moba.mx` → `http://IP-DEL-NAS:8095`. |
+| Cloudflare | Pages `relojchecador` (URL `relojchecador-71q.pages.dev`); el túnel `moba-tunnel` sigue para otros servicios | `checador.moba.mx` → Pages. **Volver al NAS:** cambiar el CNAME `checador` a `75861061-55bb-4fc3-b632-c8f552a1c1cd.cfargotunnel.com` (con proxy) o crear de nuevo la ruta del túnel. |
 | GitHub | `baroxio/RelojChecador` (público) | Actions despliega las funciones. |
 
 ### Costos de WhatsApp
@@ -125,8 +125,7 @@ Los mensajes de servicio (respuestas dentro de las 24 h posteriores a un mensaje
 
 ## 7. Operación diaria
 
-- **Actualizar el panel:** `git pull` en `/volume1/Docker/relojchecadorwhatsapp`. No hace falta reiniciar el contenedor.
-- **Levantar el panel:** `cd deploy/nas && docker compose up -d`.
+- **Actualizar el panel:** `git push` a `main` (Cloudflare Pages publica solo). El contenedor nginx del NAS (`deploy/nas`) queda como **respaldo**: `cd deploy/nas && docker compose up -d`, pero `checador.moba.mx` ya no apunta a él.
 - **Ver errores del bot:** tabla `mensajes_whatsapp` (columnas `estado` y `error`) y los *logs* de la función en Supabase.
 - **Cambiar de número de WhatsApp:** actualizar la fila de `numeros_whatsapp`, el secreto `WHATSAPP_TOKEN` y el webhook de la app en Meta.
 
@@ -141,7 +140,7 @@ Los mensajes de servicio (respuestas dentro de las 24 h posteriores a un mensaje
 ### Ideas evaluadas, aún sin hacer
 - **Capacidad:** con el plan gratis de Supabase (1 GB de archivos) el límite real son las selfies: unos 30 a 50 empleados con selfie en cada registro, salvo que se borren o se apague la selfie. El plan Pro soporta cientos o miles. Cifras estimadas, no medidas.
 - **Reconocimiento facial:** hoy la selfie solo es evidencia, no se compara con nada. Compararla con una foto de referencia (por ejemplo con AWS Rekognition) exigiría consentimiento expreso y actualizar el aviso de privacidad (dato biométrico, LFPDPPP). Decisión: por ahora se queda como está.
-- **Dejar de depender del NAS:** el panel (archivos estáticos) puede pasar a Cloudflare Pages y el respaldo a GitHub Actions; la base, el login, los archivos y las funciones ya están en Supabase.
+- **Dejar de depender del NAS:** el panel ya está en Cloudflare Pages (2026-12-11). Falta el respaldo, que puede pasar a GitHub Actions; la base, el login, los archivos y las funciones ya están en Supabase.
 
 ## 9. Versiones del panel
 

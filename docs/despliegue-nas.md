@@ -1,3 +1,5 @@
+> **Nota (2026-12-11):** `checador.moba.mx` ya se sirve desde Cloudflare Pages (ver [`despliegue-cloudflare-pages.md`](despliegue-cloudflare-pages.md)). Lo de abajo describe el panel en el NAS, que queda como respaldo.
+
 # Panel en tu NAS (con acceso desde fuera)
 
 El panel son solo archivos estáticos (`docs/panel/`); los datos y el inicio de sesión siguen en Supabase. El NAS únicamente entrega esos archivos, y se actualiza con `git pull`.
