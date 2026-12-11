@@ -1,16 +1,47 @@
 # Respaldo diario al NAS
 
-Hasta ahora Supabase era el único lugar de los datos: su API no lista respaldos y no hay recuperación a un punto en el tiempo. Este respaldo copia cada día la base y las selfies a tu NAS Synology.
+Hasta ahora Supabase era el único lugar de los datos: su API no lista respaldos y no hay recuperación a un punto en el tiempo. Este respaldo copia cada día la base y las selfies a tu NAS (ASUSTOR en este proyecto; las instrucciones de DSM de Synology que siguen sirven de referencia si algún día cambias de marca).
 
 Archivos: [`respaldo/respaldar.sh`](../respaldo/respaldar.sh) (el script), [`respaldo/respaldo.env.ejemplo`](../respaldo/respaldo.env.ejemplo) (la configuración), [`respaldo/crear_usuario_respaldo.sql`](../respaldo/crear_usuario_respaldo.sql) (usuario de solo lectura). Prueba: `bash tests/respaldo/prueba.sh`.
 
-## Cómo quedó instalado en este NAS (2026-11-15)
-- **Usuario de la base:** `respaldo`, de solo lectura. Supabase no deja darle acceso al esquema `auth` (el rol `postgres` no tiene permiso para otorgarlo), así que **no se respaldan los usuarios del panel** (`SALTAR_AUTH=1`). Son pocos y se recrean desde Administrar con una clave temporal. Si algún día quieres respaldarlos, usa el usuario `postgres` en `SUPABASE_DB_URL` y quita `SALTAR_AUTH`.
-- **Carpeta:** `/volume1/Docker/relojchecador-respaldos` (fuera del repositorio, permisos `700`). Ahí viven `respaldo.env` (con las contraseñas, `600`), `db/`, `selfies/`, `logs/` y `ESTADO.txt`. No está cifrada: si prefieres una carpeta compartida cifrada, cambia `DESTINO` y mueve el contenido.
-- **El script corre desde el repositorio** (`respaldo/respaldar.sh`), así un `git pull` lo actualiza solo. La tarea de DSM lo llama con la configuración fuera del repositorio:
+## Cómo quedó instalado (2026-12-11)
+El NAS es un **ASUSTOR (ADM)**, no un Synology: no existe el «Programador de tareas» de DSM; se usa el `crontab` de `root`, que en este NAS conserva las tareas tras reiniciar.
+- **Primera corrida buena:** 2026-12-11 13:45 (base 243 KB, 90 selfies, 12 MB). Se hizo por SSH con `sudo` (Docker solo lo usa `root`).
+- **Programado:** cada día a las **03:30** con esta línea en el crontab de `root` (instalada el 2026-12-11; no se guarda ninguna contraseña en el repositorio):
   ```
-  RC_CONFIG=/volume1/Docker/relojchecador-respaldos/respaldo.env sh /volume1/Docker/relojchecadorwhatsapp/respaldo/respaldar.sh
+  30 3 * * * RC_CONFIG=/volume1/Docker/relojchecador-respaldos/respaldo.env sh /volume1/Docker/relojchecadorwhatsapp/respaldo/respaldar.sh >/dev/null 2>&1
   ```
+  Instalar o revisar: `sudo crontab -l | grep respaldar`.
+- **Usuario de la base:** `respaldo`, de solo lectura, con la URI del **Session pooler** (`respaldo.<ref>@aws-1-us-west-2.pooler.supabase.com:5432/postgres`; el host exacto sale de Supabase → Connect → Direct connection → Session pooler). Supabase no deja darle acceso al esquema `auth`, así que **no se respaldan los usuarios del panel** (`SALTAR_AUTH=1`): son pocos y se recrean desde Administrar con una clave temporal. Si algún día quieres respaldarlos, usa el usuario `postgres` y quita `SALTAR_AUTH`.
+- **Selfies:** llave S3 `respaldo-nas` (Supabase → Storage → S3 Configuration), endpoint `https://<ref>.storage.supabase.co/storage/v1/s3`, región `us-west-2`.
+- **Carpeta:** `/volume1/Docker/relojchecador-respaldos` (fuera del repositorio, permisos `700`). Ahí viven `respaldo.env` (con las contraseñas, `600`), `db/`, `selfies/`, `logs/` y `ESTADO.txt`. No está cifrada.
+- **El script corre desde el repositorio** (`respaldo/respaldar.sh`): un `git pull` lo actualiza solo.
+- **Cómo saber que corrió:** `ESTADO.txt` debe tener la fecha de ayer u hoy. La tarea no manda correo si falla; esa revisión manual es la alarma.
+
+## Qué contiene exactamente y en qué formato
+
+**`db/base-AAAA-MM-DD.dump`** — un solo archivo por día, formato **custom de PostgreSQL** (`pg_dump --format=custom`, empieza con `PGDMP`), comprimido y sin dueños (`--no-owner`). No se abre con un editor de texto: se lee y restaura con `pg_restore` (ver «Restaurar»). Trae los esquemas **`public`** y **`private`** completos, estructura y datos:
+
+| Contenido | Tablas / objetos |
+|---|---|
+| Empresas y lugares | `empresas`, `sedes`, `geocercas`, `dias_festivos` |
+| Gente | `empleados`, `miembros` y `miembro_sedes` (qué usuario del panel tiene qué rol y sedes; **no** sus contraseñas ni correos, que están en `auth`), `consentimientos` |
+| Horarios | `horarios`, `horario_dias`, `empleado_horarios` |
+| Checadas | `registros`, `sesiones_registro`, `medios` (solo los datos de cada selfie: ruta, tamaño, huella; la foto va en `selfies/`), `correcciones` y la vista `registros_efectivos` |
+| WhatsApp | `numeros_whatsapp`, `vinculos_whatsapp`, `invitaciones`, `mensajes_whatsapp` |
+| Kárdex | `kardex_eventos` (solo el texto y los datos del archivo adjunto; los **archivos** no están, ver abajo) |
+| Auditoría | `bitacora` |
+| Reglas | funciones, disparadores (inmutabilidad de `registros` y bitácora), políticas de seguridad (RLS) y permisos, de `public` y `private` |
+
+**`selfies/`** — copia del bucket privado `selfies`, carpetas `empresa/empleado/archivo.jpg`, tal como están en Supabase (JPEG). Solo agrega: si una selfie desaparece de Supabase, la copia se queda.
+
+**`ESTADO.txt`** — texto con la fecha del último respaldo bueno, cuántas selfies hay, si se respaldaron los usuarios del panel y el espacio libre. **`logs/respaldo-AAAA-MM.log`** — detalle de cada corrida, sin contraseñas.
+
+**No está en el respaldo:**
+- **Usuarios del panel** (`auth.users`: correos y contraseñas cifradas), por `SALTAR_AUTH=1`.
+- **Documentos adjuntos del kárdex** (PDF y fotos del bucket `kardex`): el script solo copia el bucket `selfies`. **Es un hueco conocido**; mientras no se cubra, esos archivos viven solo en Supabase. Pendiente: copiar también `kardex` (otra pasada de `s3 sync`).
+- **El código** (funciones Edge y panel, que están en GitHub), las **claves y secretos** de Meta y de Supabase, y la configuración del proyecto de Supabase.
+- **Cambios de otras empresas distintas de las 3 actuales:** sí entran todas, porque el respaldo es de toda la base, no por empresa. (Para bajar solo una empresa está el respaldo por archivo del panel, abajo.)
 
 ## Respaldo por archivo, desde el panel
 Además del respaldo diario al NAS, el dueño o administrador puede bajar un archivo cuando quiera y guardarlo en una computadora o en una USB. Está en **Administrar → Respaldo**.
@@ -49,6 +80,7 @@ El script **verifica cada archivo antes de darlo por bueno**: que `pg_restore` l
 - Unos 30 minutos la primera vez.
 
 ## Paso a paso
+> En un **ASUSTOR (ADM)** no hay «Programador de tareas»: los pasos 4 a 6 se reemplazan por correr el script por SSH con `sudo` y programarlo en el `crontab` de `root` (ver «Cómo quedó instalado»). Los pasos 1 a 3 son iguales.
 
 ### 1. Usuario de solo lectura en Supabase
 Así, si alguien roba la contraseña guardada en el NAS, puede leer pero no cambiar ni borrar nada.
