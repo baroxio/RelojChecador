@@ -12,8 +12,9 @@ El NAS es un **ASUSTOR (ADM)**, no un Synology: no existe el «Programador de ta
   30 3 * * * RC_CONFIG=/volume1/Docker/relojchecador-respaldos/respaldo.env sh /volume1/Docker/relojchecadorwhatsapp/respaldo/respaldar.sh >/dev/null 2>&1
   ```
   Instalar o revisar: `sudo crontab -l | grep respaldar`.
-- **Usuario de la base:** `respaldo`, de solo lectura, con la URI del **Session pooler** (`respaldo.<ref>@aws-1-us-west-2.pooler.supabase.com:5432/postgres`; el host exacto sale de Supabase → Connect → Direct connection → Session pooler). Supabase no deja darle acceso al esquema `auth`, así que **no se respaldan los usuarios del panel** (`SALTAR_AUTH=1`): son pocos y se recrean desde Administrar con una clave temporal. Si algún día quieres respaldarlos, usa el usuario `postgres` y quita `SALTAR_AUTH`.
-- **Selfies:** llave S3 `respaldo-nas` (Supabase → Storage → S3 Configuration), endpoint `https://<ref>.storage.supabase.co/storage/v1/s3`, región `us-west-2`.
+- **Usuario de la base:** `respaldo`, de solo lectura, con la URI del **Session pooler** (`respaldo.<ref>@aws-1-us-west-2.pooler.supabase.com:5432/postgres`; el host exacto sale de Supabase → Connect → Direct connection → Session pooler). Supabase no deja darle acceso al esquema `auth`, así que los usuarios del panel se respaldan por otra vía: la función `private.respaldo_auth()` (migración `20261211000300`), que pertenece a `postgres` y solo ejecuta el rol `respaldo`; el script la llama con `AUTH_MODO=funcion`.
+- **Archivos:** con `BUCKETS=todos` el script descubre cada bucket de Supabase (hoy `selfies` y `kardex`) y copia todos; uno nuevo entra solo.
+- **Selfies y archivos:** llave S3 `respaldo-nas` (Supabase → Storage → S3 Configuration), endpoint `https://<ref>.storage.supabase.co/storage/v1/s3`, región `us-west-2`.
 - **Carpeta:** `/volume1/Docker/relojchecador-respaldos` (fuera del repositorio, permisos `700`). Ahí viven `respaldo.env` (con las contraseñas, `600`), `db/`, `selfies/`, `logs/` y `ESTADO.txt`. No está cifrada.
 - **El script corre desde el repositorio** (`respaldo/respaldar.sh`): un `git pull` lo actualiza solo.
 - **Cómo saber que corrió:** `ESTADO.txt` debe tener la fecha de ayer u hoy. La tarea no manda correo si falla; esa revisión manual es la alarma.
@@ -25,23 +26,23 @@ El NAS es un **ASUSTOR (ADM)**, no un Synology: no existe el «Programador de ta
 | Contenido | Tablas / objetos |
 |---|---|
 | Empresas y lugares | `empresas`, `sedes`, `geocercas`, `dias_festivos` |
-| Gente | `empleados`, `miembros` y `miembro_sedes` (qué usuario del panel tiene qué rol y sedes; **no** sus contraseñas ni correos, que están en `auth`), `consentimientos` |
+| Gente | `empleados`, `miembros` y `miembro_sedes` (qué usuario del panel tiene qué rol y sedes; sus correos y contraseñas están en `auth-*.json`), `consentimientos` |
 | Horarios | `horarios`, `horario_dias`, `empleado_horarios` |
 | Checadas | `registros`, `sesiones_registro`, `medios` (solo los datos de cada selfie: ruta, tamaño, huella; la foto va en `selfies/`), `correcciones` y la vista `registros_efectivos` |
 | WhatsApp | `numeros_whatsapp`, `vinculos_whatsapp`, `invitaciones`, `mensajes_whatsapp` |
-| Kárdex | `kardex_eventos` (solo el texto y los datos del archivo adjunto; los **archivos** no están, ver abajo) |
+| Kárdex | `kardex_eventos` (el texto y los datos de cada adjunto; los archivos van en `archivos/kardex/`) |
 | Auditoría | `bitacora` |
 | Reglas | funciones, disparadores (inmutabilidad de `registros` y bitácora), políticas de seguridad (RLS) y permisos, de `public` y `private` |
 
+**`db/auth-AAAA-MM-DD.json`** — **todos los usuarios del panel**: `users` (correo, teléfono, metadatos, **contraseña ya cifrada**, fechas...) e `identities`, en JSON legible (una sola línea). Contiene datos sensibles: guárdalo con el mismo cuidado que la base. Se genera con el usuario de solo lectura mediante `private.respaldo_auth()`.
+
 **`selfies/`** — copia del bucket privado `selfies`, carpetas `empresa/empleado/archivo.jpg`, tal como están en Supabase (JPEG). Solo agrega: si una selfie desaparece de Supabase, la copia se queda.
+
+**`archivos/kardex/`** (y `archivos/<bucket>/` para cualquier otro bucket) — copia de los documentos adjuntos del kárdex (PDF, JPEG, PNG, WebP), carpetas `empresa/empleado/archivo`. Igual que las selfies: solo agrega, nunca borra.
 
 **`ESTADO.txt`** — texto con la fecha del último respaldo bueno, cuántas selfies hay, si se respaldaron los usuarios del panel y el espacio libre. **`logs/respaldo-AAAA-MM.log`** — detalle de cada corrida, sin contraseñas.
 
-**No está en el respaldo:**
-- **Usuarios del panel** (`auth.users`: correos y contraseñas cifradas), por `SALTAR_AUTH=1`.
-- **Documentos adjuntos del kárdex** (PDF y fotos del bucket `kardex`): el script solo copia el bucket `selfies`. **Es un hueco conocido**; mientras no se cubra, esos archivos viven solo en Supabase. Pendiente: copiar también `kardex` (otra pasada de `s3 sync`).
-- **El código** (funciones Edge y panel, que están en GitHub), las **claves y secretos** de Meta y de Supabase, y la configuración del proyecto de Supabase.
-- **Cambios de otras empresas distintas de las 3 actuales:** sí entran todas, porque el respaldo es de toda la base, no por empresa. (Para bajar solo una empresa está el respaldo por archivo del panel, abajo.)
+**No está en el respaldo:** el código (funciones Edge y panel, que están en GitHub), las **claves y secretos** de Meta y de Supabase, la configuración del proyecto de Supabase y las sesiones abiertas (quien esté dentro tendría que volver a entrar). Todo lo demás —base completa, usuarios y todos los archivos de Storage— sí. El respaldo es de **toda** la base, de todas las empresas; para bajar solo una empresa está el respaldo por archivo del panel (abajo).
 
 ## Respaldo por archivo, desde el panel
 Además del respaldo diario al NAS, el dueño o administrador puede bajar un archivo cuando quiera y guardarlo en una computadora o en una USB. Está en **Administrar → Respaldo**.
@@ -131,9 +132,20 @@ docker exec rc-restaurada pg_restore -U postgres -d postgres --no-owner /db/base
 ```
 El único mensaje de error esperado es `schema "public" already exists`: es inofensivo. **No restaures solo los datos sobre una estructura ya creada:** los disparadores de la base volverían a escribir la bitácora y la duplicarían; el volcado completo los crea *después* de cargar los datos.
 
+**Restaurar los usuarios del panel** (`auth-AAAA-MM-DD.json`): en el Postgres temporal o en el proyecto nuevo, con `psql`:
+```
+\set d `cat /db/auth-AAAA-MM-DD.json`
+insert into auth.users (id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)
+  select id, instance_id, aud, role, email, encrypted_password, email_confirmed_at, raw_app_meta_data, raw_user_meta_data, created_at, updated_at
+    from jsonb_populate_recordset(null::auth.users, (:'d'::jsonb) -> 'users')
+  on conflict do nothing;
+```
+Haz lo mismo con `identities` (sin su columna calculada `email`). Revisa antes que las columnas del JSON coincidan con las de tu versión de Supabase: **este procedimiento no se ha ensayado**; practícalo una vez en un proyecto de prueba.
+
 **Si Supabase se perdiera por completo:** se crea un proyecto nuevo, se restaura igual que arriba (sus usuarios `anon`, `authenticated` y `service_role` ya existen), se aplican las migraciones de Storage (`20261016000100`) y se vuelven a subir las selfies de `selfies/` al bucket. Esto **no se ha ensayado contra Supabase**: practícalo una vez con un proyecto de prueba, antes de necesitarlo.
 
 ## Seguridad y límites
+- **Contraseñas cifradas de los usuarios:** `auth-*.json` las incluye; por eso la carpeta es `700` y conviene cifrarla.
 - **Contraseñas:** `respaldo.env` solo lo lee su dueño (`chmod 600`); la URL de la base no aparece en los logs ni en la lista de procesos.
 - **El NAS es ahora una pieza crítica:** si se rompe o se roba, se van los respaldos. Haz una segunda copia fuera de ahí (Hyper Backup hacia la nube o un disco USB que guardes en otro lugar).
 - Los respaldos contienen datos personales de los empleados y las selfies: cifra la carpeta compartida y limita quién tiene acceso.

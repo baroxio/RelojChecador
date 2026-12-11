@@ -26,7 +26,7 @@ El mapa es [`img/mapa-tecnologias.svg`](img/mapa-tecnologias.svg) (se abre en cu
 | Servidor del panel | **Cloudflare Pages** (proyecto `relojchecador`, carpeta `docs`, rama `main`; encabezados en `docs/_headers`) | Cloudflare | Entrega los archivos estáticos; cada push a `main` se publica solo. Desde 2026-12-11. |
 | Dominio | DNS y TLS de Cloudflare | Cloudflare | `https://checador.moba.mx/panel/` (CNAME `checador` → `relojchecador-71q.pages.dev`). |
 | Código y despliegue | Git, GitHub (`baroxio/RelojChecador`), GitHub Actions, Supabase CLI | GitHub | Pruebas y despliegue de las funciones. |
-| Respaldo | `respaldo/respaldar.sh` (pg_dump + copia S3 de selfies) | NAS | Respaldo diario a las 03:30 (cron de `root`; ASUSTOR). **Instalado, programado y probado el 2026-12-11.** Detalle de qué contiene y su formato en `docs/respaldos.md`. |
+| Respaldo | `respaldo/respaldar.sh` (pg_dump + copia S3 de selfies) | NAS | Respaldo diario a las 03:30 (cron de `root`; ASUSTOR): base, usuarios del panel (JSON) y todos los archivos de Storage. **Instalado, programado y probado el 2026-12-11.** Detalle de qué contiene y su formato en `docs/respaldos.md`. |
 
 El proyecto de Supabase es `bclmvyifdxalnfxzjmyj`.
 
@@ -132,7 +132,7 @@ Los mensajes de servicio (respuestas dentro de las 24 h posteriores a un mensaje
 
 ## 8. Pendientes conocidos
 
-- Respaldo diario al NAS: ya funciona (primera corrida 2026-12-11) y la tarea de cron de las 03:30 quedó instalada el mismo día; falta **copiar también el bucket `kardex`** (hoy solo se respaldan las selfies) y una **segunda copia fuera del NAS** (`docs/respaldos.md`).
+- Respaldo diario al NAS: instalado y programado (2026-12-11). Falta una **segunda copia fuera del NAS** y ensayar una restauración completa (`docs/respaldos.md`).
 - Probar el alta de un empleado de punta a punta en el número real (David Rodríguez y Verónica Velasco siguen «Invitado»).
 - Confirmar que el nombre para mostrar de WhatsApp quedó aprobado por Meta.
 - Definir la **política de retención de las selfies** (cuánto tiempo se guardan y borrado automático); es lo que más espacio ocupa.

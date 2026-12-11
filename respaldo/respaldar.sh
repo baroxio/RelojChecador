@@ -6,7 +6,9 @@
 #                          correcciones, bitácora, reglas de seguridad...)
 #   db/auth-FECHA.dump     solo los datos de auth.users y auth.identities (los usuarios del panel);
 #                          se omite con SALTAR_AUTH=1 cuando se usa el usuario de solo lectura
+#   db/auth-FECHA.json     (AUTH_MODO=funcion) lo mismo en JSON, vía private.respaldo_auth(), para el usuario de solo lectura
 #   selfies/               copia del bucket privado «selfies» (solo agrega; nunca borra lo que ya bajó)
+#   archivos/BUCKET/       copia de cualquier otro bucket (por ejemplo «kardex»), con BUCKETS=todos
 #
 # Cómo corre: el Programador de tareas de DSM lo ejecuta a diario como root. Todo se hace con
 # contenedores (postgres para pg_dump y aws-cli para las selfies), así el NAS no necesita instalar nada.
@@ -103,8 +105,28 @@ dump() {
 requeridas_public=""
 for t in $TABLAS_CLAVE; do requeridas_public="$requeridas_public public:$t"; done
 dump base "$requeridas_public" 20000 --schema=public --schema=private
+# Usuarios del panel en JSON, con el usuario de solo lectura: la función private.respaldo_auth() (migración
+# 20261211000300) pertenece a postgres y solo la puede ejecutar el rol «respaldo».
+dump_auth_json() {
+  tmp_host="$DESTINO/db/.tmp-auth-$FECHA.json"
+  rm -f "$tmp_host"
+  DBURL="$SUPABASE_DB_URL" "$DOCKER" run --rm -e DBURL -v "$DESTINO/db:/out" --entrypoint sh "$IMAGEN_POSTGRES" \
+    -c 'out="$1"; psql "$DBURL" -X -A -t -v ON_ERROR_STOP=1 -c "select private.respaldo_auth()" > "$out"' \
+    sh "/out/.tmp-auth-$FECHA.json" >>"$LOG" 2>&1 || fallar "no pude leer los usuarios del panel (detalles en $LOG)"
+  [ -s "$tmp_host" ] || fallar "el respaldo de usuarios quedó vacío"
+  tamano=$(wc -c < "$tmp_host")
+  [ "$tamano" -ge 200 ] || fallar "el respaldo de usuarios es sospechosamente chico ($tamano bytes)"
+  grep -Eq '"users": \[\{' "$tmp_host" || fallar "el respaldo de usuarios no trae ningún usuario"
+  mv -f "$tmp_host" "$DESTINO/db/auth-$FECHA.json" || fallar "no pude guardar auth-$FECHA.json"
+  log "OK auth-$FECHA.json ($tamano bytes)"
+}
+
 if [ "${SALTAR_AUTH:-0}" != "1" ]; then
-  dump auth "auth:users auth:identities" 300 --data-only --table=auth.users --table=auth.identities
+  if [ "${AUTH_MODO:-pg_dump}" = "funcion" ]; then
+    dump_auth_json
+  else
+    dump auth "auth:users auth:identities" 300 --data-only --table=auth.users --table=auth.identities
+  fi
   estado_auth="respaldados"
 else
   # El usuario de solo lectura de Supabase no puede leer el esquema auth (la plataforma no deja darle ese permiso).
@@ -113,32 +135,51 @@ else
   log "AVISO: usuarios del panel (auth) omitidos por configuración (SALTAR_AUTH=1)"
 fi
 
-# --- Selfies -------------------------------------------------------------------
+# --- Archivos: selfies y cualquier otro bucket --------------------------------
+# BUCKETS: lista separada por espacios, o «todos» para descubrirlos en Supabase. Por defecto solo BUCKET.
 if [ "${SALTAR_SELFIES:-0}" != "1" ]; then
   : "${S3_ACCESS_KEY_ID:?Falta S3_ACCESS_KEY_ID en $CONFIG}" "${S3_SECRET_ACCESS_KEY:?Falta S3_SECRET_ACCESS_KEY en $CONFIG}"
-  # sync solo agrega y actualiza: nunca borra del NAS una selfie que ya se bajó, aunque desaparezca de Supabase.
-  AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY" AWS_DEFAULT_REGION="${S3_REGION:-us-west-2}" \
-    "$DOCKER" run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION -v "$DESTINO/selfies:/dest" "$IMAGEN_AWSCLI" \
-    --endpoint-url "$S3_ENDPOINT" s3 sync "s3://$BUCKET" /dest --only-show-errors >>"$LOG" 2>&1 || fallar "no se pudieron respaldar las selfies (detalles en $LOG)"
-  n_selfies=$(find "$DESTINO/selfies" -type f | wc -l | tr -d ' ')
-  log "OK selfies: $n_selfies archivos en el NAS"
+  export AWS_ACCESS_KEY_ID="$S3_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY" AWS_DEFAULT_REGION="${S3_REGION:-us-west-2}"
+  lista_buckets="${BUCKETS:-$BUCKET}"
+  if [ "$lista_buckets" = "todos" ]; then
+    salida_s3=$("$DOCKER" run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION "$IMAGEN_AWSCLI" \
+      --endpoint-url "$S3_ENDPOINT" s3 ls 2>>"$LOG") || fallar "no pude listar los buckets de Supabase (detalles en $LOG)"
+    lista_buckets=$(printf '%s\n' "$salida_s3" | awk 'NF >= 3 { print $3 }' | tr '\n' ' ')
+    [ -n "${lista_buckets%% }" ] || fallar "Supabase no devolvió ningún bucket"
+  fi
+  n_selfies=0
+  resumen_archivos=""
+  for b in $lista_buckets; do
+    case "$b" in *[!A-Za-z0-9._-]*) fallar "nombre de bucket no válido: $b" ;; esac
+    if [ "$b" = "selfies" ]; then carpeta="$DESTINO/selfies"; else carpeta="$DESTINO/archivos/$b"; fi
+    mkdir -p "$carpeta" || fallar "no pude crear $carpeta"
+    # sync solo agrega y actualiza: nunca borra del NAS un archivo que ya se bajó, aunque desaparezca de Supabase.
+    "$DOCKER" run --rm -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION -v "$carpeta:/dest" "$IMAGEN_AWSCLI" \
+      --endpoint-url "$S3_ENDPOINT" s3 sync "s3://$b" /dest --only-show-errors >>"$LOG" 2>&1 || fallar "no se pudieron respaldar los archivos de $b (detalles en $LOG)"
+    n=$(find "$carpeta" -type f | wc -l | tr -d ' ')
+    if [ "$b" = "selfies" ]; then n_selfies=$n; log "OK selfies: $n archivos en el NAS"; else log "OK archivos de $b: $n en el NAS"; fi
+    resumen_archivos="$resumen_archivos $b:$n"
+  done
+  resumen_archivos=${resumen_archivos# }
 else
   n_selfies="omitidas"
+  resumen_archivos="omitidos"
   log "AVISO: selfies omitidas por configuración (SALTAR_SELFIES=1)"
 fi
 
 # --- Limpieza: todos los de los últimos N días y el del día 1 de cada mes ------
-find "$DESTINO/db" -type f -name '*.dump' ! -name '*-01.dump' -mtime +"$DIAS_DIARIOS" -exec rm -f {} \;
-find "$DESTINO/db" -type f -name '*-01.dump' -mtime +"$((MESES * 31))" -exec rm -f {} \;
+find "$DESTINO/db" -type f \( -name '*.dump' -o -name '*.json' \) ! -name '*-01.*' -mtime +"$DIAS_DIARIOS" -exec rm -f {} \;
+find "$DESTINO/db" -type f \( -name '*-01.dump' -o -name '*-01.json' \) -mtime +"$((MESES * 31))" -exec rm -f {} \;
 
 # --- Señal de vida: cuándo fue el último respaldo bueno -------------------------
 {
   echo "ultimo_respaldo_ok=$(date '+%Y-%m-%d %H:%M:%S')"
   echo "fecha=$FECHA"
   echo "selfies=$n_selfies"
+  echo "archivos=$resumen_archivos"
   echo "usuarios_panel=$estado_auth"
   echo "libre_mb_al_empezar=$libre_mb"
-  ls -l "$DESTINO/db" | grep -E "(base|auth)-$FECHA\.dump"
+  ls -l "$DESTINO/db" | grep -E "(base|auth)-$FECHA\.(dump|json)"
 } > "$DESTINO/ESTADO.txt.tmp" && mv -f "$DESTINO/ESTADO.txt.tmp" "$DESTINO/ESTADO.txt"
 
 log "Respaldo terminado"

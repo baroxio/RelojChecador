@@ -23,6 +23,7 @@ create table storage.buckets (id text primary key, name text, public boolean, fi
 create table storage.objects (id uuid default gen_random_uuid(), bucket_id text, name text);
 alter table storage.objects enable row level security;
 create extension if not exists btree_gist schema extensions;
+create role respaldo login;
 `);
 for (const f of readdirSync(join(raiz, "supabase/migrations")).filter((n) => n.endsWith(".sql")).sort()) {
   try { await db.exec(readFileSync(join(raiz, "supabase/migrations", f), "utf8")); }
@@ -169,5 +170,20 @@ const total = await cuenta("registros");
 await assert.rejects(db.query("select public.importar_respaldo($1, 'registros', $2::jsonb)", [E, JSON.stringify(malo)]), /foreign key|violates/i);
 assert.equal(await cuenta("registros"), total, "el lote completo se revirtió");
 console.log("OK un lote con una fila inválida no se aplica a medias");
+
+// 9. Respaldo de usuarios para el NAS: solo lo ejecuta el rol «respaldo» y trae a todos.
+await db.exec(`select set_config('request.jwt.claim.sub', '', false)`);
+await db.exec("set role respaldo");
+const au = (await db.query("select private.respaldo_auth() r")).rows[0].r;
+assert.equal(au.users.length, 2, "trae a todos los usuarios");
+assert.equal(au.identities.length, 0);
+assert.ok(au.users.every((u) => "encrypted_password" in u || "email" in u), "trae sus datos");
+console.log("OK el rol respaldo obtiene todos los usuarios en JSON");
+await db.exec("reset role; set role authenticated");
+await assert.rejects(db.query("select private.respaldo_auth()"), /permission denied/);
+await db.exec("reset role; set role anon");
+await assert.rejects(db.query("select private.respaldo_auth()"), /permission denied/);
+await db.exec("reset role");
+console.log("OK ningún otro rol puede pedir los usuarios");
 
 console.log("\nTodo bien");
