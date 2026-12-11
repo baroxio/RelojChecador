@@ -2,7 +2,7 @@
 
 Control de asistencia por WhatsApp para empresas mexicanas. El empleado registra entrada, salida y pausas desde su WhatsApp (con ubicación y selfie); el dueño o supervisor lo ve y lo corrige en un panel web instalable.
 
-Versión del panel: **2.1.5**. Actualizado: 2026-12-10. Este documento resume cómo está armado hoy; el detalle de cada parte está en los documentos enlazados al final.
+Versión del panel: **2.1.5**. Actualizado: 2026-12-11. Este documento resume cómo está armado hoy; el detalle de cada parte está en los documentos enlazados al final.
 
 ![Mapa de tecnologías](img/mapa-tecnologias.svg)
 
@@ -36,7 +36,7 @@ El proyecto de Supabase es `bclmvyifdxalnfxzjmyj`.
 1. El empleado escribe `entrada`, `salida`, `pausa` o toca un botón del menú.
 2. Meta manda un POST firmado (HMAC) a `whatsapp-webhook`. Si la firma no coincide, responde 401.
 3. La función guarda el mensaje en `mensajes_whatsapp` (el `wamid` es único: un reenvío no duplica).
-4. El bot pide la **ubicación**; se valida contra las geocercas activas de la sede (distancia haversine). Si la selfie está activada (la decide el dueño o administrador en Administrar → Lugares, por empresa o por sede), pide **selfie**; si no, registra sin pedirla y no guarda ninguna foto.
+4. El bot pide la **ubicación**; se valida contra las geocercas activas de la sede (distancia haversine). Si la selfie está activada (**apagada por defecto**; la activa el dueño o administrador en Administrar → Lugares, por empresa o por sede), pide **selfie**; si no, registra sin pedirla y no guarda ninguna foto.
 5. Se inserta en `registros` (inmutable) con la hora del servidor y la hora del mensaje, y se confirma por WhatsApp.
 6. Un empleado marcado `sin_geocerca` puede registrar desde cualquier lugar; el registro queda anotado como fuera de geocerca.
 
@@ -138,7 +138,7 @@ Los mensajes de servicio (respuestas dentro de las 24 h posteriores a un mensaje
 - Opcionales: reporte para la STPS, horas extra, días festivos, recrear la plantilla `alta_empleado` en la cuenta nueva.
 
 ### Ideas evaluadas, aún sin hacer
-- **Capacidad:** con el plan gratis de Supabase (1 GB de archivos) el límite real son las selfies: unos 30 a 50 empleados con selfie en cada registro, salvo que se borren o se apague la selfie. El plan Pro soporta cientos o miles. Cifras estimadas, no medidas.
+- **Capacidad:** con el plan gratis de Supabase (1 GB de archivos) el límite real son las selfies: unos 30 a 50 empleados con selfie en cada registro, salvo que se borren o se apague la selfie. El plan Pro soporta cientos o miles. Medido el 2026-12-11: una selfie pesa unos 135 KB y el resto de una checada (registro, sesión, mensajes y bitácora) unos 8 KB, así que sin selfie el límite pasa a ser la base de datos (500 MB): unos 5 a 10 meses con 100 empleados en el plan gratis.
 - **Reconocimiento facial:** hoy la selfie solo es evidencia, no se compara con nada. Compararla con una foto de referencia (por ejemplo con AWS Rekognition) exigiría consentimiento expreso y actualizar el aviso de privacidad (dato biométrico, LFPDPPP). Decisión: por ahora se queda como está.
 - **Dejar de depender del NAS:** el panel ya está en Cloudflare Pages (2026-12-11). Falta el respaldo, que puede pasar a GitHub Actions; la base, el login, los archivos y las funciones ya están en Supabase.
 
@@ -148,6 +148,7 @@ La versión se ve en el panel, en **Cuenta → Versión de la aplicación**, y v
 
 | Versión | Fecha | Qué trae |
 |---|---|---|
+| 2.1.5+ | 2026-12-11 | Sin cambio de versión del panel: la selfie queda **apagada por defecto** en todas las empresas (migración `20261211000100`); cada empresa la activa si la pide. |
 | **2.1.5** | 2026-12-10 | Administrar → Lugares: el dueño o administrador decide si se pide y guarda la selfie, para toda la empresa y/o por sede («Igual que la empresa», «Sí» o «No»). Si se apaga, el bot ya no pide la foto y no se guarda ninguna; los registros anteriores conservan la suya. El supervisor no ve esta opción. |
 | **2.1.4** | 2026-11-20 | Historial: cada registro ocupa una sola fila también en el celular (el texto se recorta con «…» y «Corregir» queda como botón con icono). |
 | **2.1.3** | 2026-11-20 | Historial y Kárdex por trabajador: cada registro se muestra en una sola línea horizontal (en pantallas anchas) en lugar de una tarjeta de varias líneas; en el celular se acomoda en varias líneas. |
