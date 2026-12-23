@@ -545,3 +545,77 @@ test("salarios: vigente, futuro, anulados y variación", () => {
   assert.equal(armarSalarios([], "2026-12-23").length, 0);
   assert.equal(armarSalarios([f("c", 242, "2027-01-01")], "2026-12-23")[0].vigente, false, "si solo hay futuros, aún no hay vigente");
 });
+
+import {
+  diasDeVacacionesLFT, aniosDeServicio, diasLaborablesDeRango, saldoVacaciones, validarSolicitudVacaciones,
+  estadoExpediente, DOCUMENTOS_REQUERIBLES,
+} from "./logic.js";
+
+test("vacaciones: tabla de la LFT (art. 76) y antigüedad", () => {
+  assert.deepEqual([1, 2, 3, 4, 5].map(diasDeVacacionesLFT), [12, 14, 16, 18, 20]);
+  assert.deepEqual([6, 10, 11, 15, 16, 20, 21, 31].map(diasDeVacacionesLFT), [22, 22, 24, 24, 26, 26, 28, 32]);
+  assert.equal(diasDeVacacionesLFT(0), 0);
+  assert.equal(aniosDeServicio("2020-03-01", "2026-12-23"), 6);
+  assert.equal(aniosDeServicio("2020-03-01", "2027-02-28"), 6, "aún no cumple el año");
+  assert.equal(aniosDeServicio("2020-03-01", "2027-03-01"), 7, "el día del aniversario ya cuenta");
+  assert.equal(aniosDeServicio("2026-06-01", "2026-12-23"), 0);
+  assert.equal(aniosDeServicio(null, "2026-12-23"), 0);
+  assert.equal(aniosDeServicio("2027-01-01", "2026-12-23"), 0, "ingreso futuro");
+});
+
+test("vacaciones: saldo = lo que le toca por años cumplidos menos lo aprobado", () => {
+  const s = (estado, dias) => ({ estado, dias });
+  const r = saldoVacaciones({ fecha_ingreso: "2020-03-01", hoy: "2026-12-23", solicitudes: [s("aprobada", 10), s("aprobada", 5), s("pendiente", 3), s("rechazada", 9), s("cancelada", 4)] });
+  assert.equal(r.anios, 6);
+  assert.equal(r.derecho, 12 + 14 + 16 + 18 + 20 + 22);
+  assert.equal(r.aprobados, 15);
+  assert.equal(r.pendientes, 3);
+  assert.equal(r.disponible, 102 - 15);
+  assert.equal(r.diasDelProximoAnio, 22);
+  assert.equal(r.proximoAniversario, "2027-03-01");
+  const nuevo = saldoVacaciones({ fecha_ingreso: "2026-06-01", hoy: "2026-12-23", solicitudes: [] });
+  assert.equal(nuevo.derecho, 0); assert.equal(nuevo.disponible, 0); assert.equal(nuevo.diasDelProximoAnio, 12); assert.equal(nuevo.proximoAniversario, "2027-06-01");
+  assert.equal(saldoVacaciones({ fecha_ingreso: null, hoy: "2026-12-23" }).sinFecha, true);
+});
+
+test("vacaciones: días laborables y validación de la solicitud", () => {
+  assert.equal(diasLaborablesDeRango("2027-03-01", "2027-03-07"), 6, "lunes a domingo: sin el domingo");
+  assert.equal(diasLaborablesDeRango("2027-03-07", "2027-03-07"), 0, "un domingo solo");
+  assert.equal(diasLaborablesDeRango("2027-03-05", "2027-03-01"), 0);
+  assert.equal(validarSolicitudVacaciones({ inicio: "2027-03-01", fin: "2027-03-05", dias: "5" }), null);
+  assert.match(validarSolicitudVacaciones({ inicio: "", fin: "2027-03-05", dias: 1 }), /empieza/);
+  assert.match(validarSolicitudVacaciones({ inicio: "2027-03-05", fin: "2027-03-01", dias: 1 }), /anterior/);
+  assert.match(validarSolicitudVacaciones({ inicio: "2027-03-01", fin: "2027-03-05", dias: "0" }), /al menos 1/);
+  assert.match(validarSolicitudVacaciones({ inicio: "2027-03-01", fin: "2027-03-05", dias: "6" }), /5 días naturales/);
+});
+
+test("expediente: faltantes, vencidos y por vencer", () => {
+  const d = (id, tipo, ini, venc = null, extra = {}) => ({ id, categoria: "documento", tipo, titulo: tipo, fecha_inicio: ini, fecha_vencimiento: venc, creado_at: `${ini}T10:00:00Z`, anulado: false, ...extra });
+  const hoy = "2026-12-23";
+  const r = estadoExpediente({
+    requeridos: ["contrato", "curp", "rfc", "nss"], hoy,
+    eventos: [d("1", "contrato", "2026-01-10", "2026-12-31"), d("2", "curp", "2026-01-10"), d("3", "nss", "2026-01-10", null, { anulado: true }),
+      d("4", "certificado_medico", "2026-01-10", "2026-12-01"), d("5", "identificacion", "2026-01-10", "2027-06-01")],
+  });
+  assert.deepEqual(r.faltan, ["rfc", "nss"], "un documento anulado no cuenta");
+  assert.deepEqual(r.porVencer.map((x) => [x.tipo, x.dias]), [["contrato", 8]]);
+  assert.deepEqual(r.vencidos.map((x) => [x.tipo, x.dias]), [["certificado_medico", -22]], "también avisa de los no requeridos");
+  assert.equal(r.completo, false);
+  // Un documento nuevo reemplaza al viejo vencido.
+  const r2 = estadoExpediente({ requeridos: ["contrato"], hoy, eventos: [d("1", "contrato", "2025-01-01", "2025-12-31"), d("2", "contrato", "2026-12-01", "2028-01-01")] });
+  assert.deepEqual(r2.vencidos, []); assert.deepEqual(r2.porVencer, []); assert.equal(r2.completo, true);
+  assert.equal(estadoExpediente({ requeridos: [], hoy, eventos: [] }).completo, true);
+  assert.equal(estadoExpediente({ requeridos: ["contrato"], hoy, eventos: [d("1", "contrato", "2026-01-01", "2027-01-22")], avisoDias: 30 }).porVencer.length, 1, "30 días exactos entra al aviso");
+  assert.equal(estadoExpediente({ requeridos: ["contrato"], hoy, eventos: [d("1", "contrato", "2026-01-01", "2026-12-23")] }).porVencer[0].dias, 0, "vence hoy: aún vigente");
+  assert.deepEqual(Object.keys(DOCUMENTOS_REQUERIBLES), ["contrato", "identificacion", "curp", "rfc", "nss", "comprobante_domicilio", "certificado_medico"]);
+});
+
+test("kárdex: la fecha de vencimiento solo aplica a documentos", () => {
+  const archivo = { type: "application/pdf", size: 1000 };
+  const base = { categoria: "documento", tipo: "contrato", fecha_inicio: "2026-12-01", titulo: "Contrato", fecha_vencimiento: "2027-06-30" };
+  assert.equal(validarEventoKardex(base, archivo, "2026-12-23").valores.fecha_vencimiento, "2027-06-30");
+  assert.match(validarEventoKardex({ ...base, fecha_vencimiento: "2026-11-30" }, archivo, "2026-12-23").errores.fecha_vencimiento, /anterior/);
+  assert.match(validarEventoKardex({ ...base, fecha_vencimiento: "mañana" }, archivo, "2026-12-23").errores.fecha_vencimiento, /válida/);
+  assert.equal(validarEventoKardex({ ...base, fecha_vencimiento: "" }, archivo, "2026-12-23").valores.fecha_vencimiento, null);
+  assert.equal(validarEventoKardex({ categoria: "nota", tipo: "nota", fecha_inicio: "2026-12-01", titulo: "Hola", fecha_vencimiento: "2027-01-01" }, null, "2026-12-23").valores.fecha_vencimiento, null, "una nota ignora el vencimiento");
+});

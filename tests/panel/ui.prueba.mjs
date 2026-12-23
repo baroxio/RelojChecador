@@ -717,6 +717,110 @@ const rpcAnul = llamadas.find((c) => c[0] === "rpc" && c[1] === "anular_salario"
 assert.ok(rpcAnul && rpcAnul[2].p_motivo === "Capturado con error" && typeof rpcAnul[2].p_id === "string");
 console.log("OK Sueldo: historial, vigente, variación, registrar con validación y anular con motivo");
 
+// 5-quinquies. Vacaciones: saldo por antigüedad, solicitar, aprobar, rechazar y cancelar
+const ahoraT = Date.now();
+const fechaT = (dias) => new Date(ahoraT + dias * 86400000).toISOString().slice(0, 10);
+datos.empleados[0].fecha_ingreso = fechaT(-(3 * 365 + 10)); // 3 años cumplidos: 12 + 14 + 16 = 42 días
+datos.vacaciones_solicitudes = [
+  { id: "v1", empresa_id: "emp", empleado_id: "e1", fecha_inicio: "2026-03-02", fecha_fin: "2026-03-13", dias: 10, estado: "aprobada", comentario: "Semana santa", comentario_resolucion: null },
+  { id: "v2", empresa_id: "emp", empleado_id: "e1", fecha_inicio: "2027-02-01", fecha_fin: "2027-02-03", dias: 3, estado: "pendiente", comentario: null, comentario_resolucion: null },
+  { id: "v3", empresa_id: "emp", empleado_id: "e1", fecha_inicio: "2026-08-03", fecha_fin: "2026-08-04", dias: 2, estado: "rechazada", comentario: null, comentario_resolucion: "Temporada alta" },
+  { id: "v4", empresa_id: "emp", empleado_id: "e2", fecha_inicio: "2026-03-02", fecha_fin: "2026-03-03", dias: 99, estado: "aprobada", comentario: "De otro", comentario_resolucion: null },
+];
+location.hash = "#/vacaciones?empleado=e1";
+window.dispatchEvent(new dom.window.Event("hashchange"));
+await esperar(120);
+t = texto();
+assert.match(t, /Antigüedad: 3 años/);
+assert.match(t, /Acumulado por ley: 42 días/);
+assert.match(t, /Aprobados: 10 días/);
+assert.match(t, /Disponible: 32 días/);
+assert.match(t, /Pendientes de aprobar: 3 días/);
+assert.match(t, /Semana santa/);
+assert.match(t, /Rechazada: Temporada alta/);
+assert.ok(!/De otro/.test(t), "solo las solicitudes del trabajador elegido");
+assert.equal(document.querySelector('.nav a[aria-current="page"]')?.dataset.ruta, "historial", "Vacaciones resalta Historial en el menú");
+
+const botonV = (txt) => [...document.querySelectorAll("button")].find((b) => b.textContent.includes(txt));
+const enviarV = () => document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { cancelable: true, bubbles: true }));
+botonV("Registrar solicitud").click(); await esperar();
+document.getElementById("v-inicio").value = "2027-03-01"; document.getElementById("v-inicio").dispatchEvent(new dom.window.Event("change"));
+document.getElementById("v-fin").value = "2027-03-05"; document.getElementById("v-fin").dispatchEvent(new dom.window.Event("change"));
+assert.equal(document.getElementById("v-dias").value, "5", "sugiere los días sin domingos");
+document.getElementById("v-dias").value = "0";
+enviarV(); await esperar();
+assert.match(texto(), /al menos 1/, "valida los días");
+assert.ok(!llamadas.some((c) => c[0] === "rpc" && c[1] === "solicitar_vacaciones"));
+document.getElementById("v-dias").value = "40"; document.getElementById("v-dias").dispatchEvent(new dom.window.Event("input"));
+assert.equal(document.getElementById("v-aviso").hidden, false, "pasarse del saldo avisa, pero no bloquea");
+assert.match(document.getElementById("v-aviso").textContent, /pide 40 días y el saldo disponible es 32/);
+document.getElementById("v-dias").value = "5"; document.getElementById("v-dias").dispatchEvent(new dom.window.Event("input"));
+assert.equal(document.getElementById("v-aviso").hidden, true, "dentro del saldo no avisa");
+document.getElementById("v-comentario").value = "Viaje";
+enviarV(); await esperar(120);
+const rpcSol = llamadas.find((c) => c[0] === "rpc" && c[1] === "solicitar_vacaciones");
+assert.ok(rpcSol && rpcSol[2].p_empleado === "e1" && rpcSol[2].p_inicio === "2027-03-01" && rpcSol[2].p_fin === "2027-03-05" && rpcSol[2].p_dias === 5 && rpcSol[2].p_comentario === "Viaje" && rpcSol[2].p_aprobar === true, "el dueño aprueba de una vez por defecto");
+
+document.querySelector('button[data-accion="aprobar"]').click(); await esperar(120);
+const rpcApr = llamadas.find((c) => c[0] === "rpc" && c[1] === "resolver_vacaciones" && c[2].p_aprobar === true);
+assert.ok(rpcApr && rpcApr[2].p_id === "v2");
+
+document.querySelector('button[data-accion="rechazar"]').click(); await esperar();
+botonV("Rechazar solicitud").click(); await esperar();
+assert.match(texto(), /Escribe el motivo/);
+document.querySelector('textarea[aria-label="Motivo del rechazo"]').value = "No hay cobertura";
+botonV("Rechazar solicitud").click(); await esperar(120);
+const rpcRech = llamadas.find((c) => c[0] === "rpc" && c[1] === "resolver_vacaciones" && c[2].p_aprobar === false);
+assert.ok(rpcRech && rpcRech[2].p_comentario === "No hay cobertura");
+
+[...document.querySelectorAll('button[data-accion="cancelar"]')][0].click(); await esperar();
+botonV("Cancelar vacaciones").click(); await esperar();
+document.querySelector('textarea[aria-label="Motivo de la cancelación"]').value = "Cambio de planes";
+botonV("Cancelar vacaciones").click(); await esperar();
+assert.ok(!llamadas.some((c) => c[0] === "rpc" && c[1] === "cancelar_vacaciones"), "el primer clic solo pide confirmar");
+botonV("Confirmar cancelación").click(); await esperar(120);
+const rpcCan = llamadas.find((c) => c[0] === "rpc" && c[1] === "cancelar_vacaciones");
+assert.ok(rpcCan && rpcCan[2].p_motivo === "Cambio de planes");
+console.log("OK Vacaciones: saldo, solicitar, aprobar, rechazar y cancelar con motivo");
+
+// 5-sexies. Expediente: avisos en el kárdex, vista general y documentos requeridos en Administrar
+datos.documentos_requeridos = [{ id: "r-con", empresa_id: "emp", tipo: "contrato" }, { id: "r-cur", empresa_id: "emp", tipo: "curp" }];
+datos.kardex_eventos = [
+  { id: "d1", empresa_id: "emp", empleado_id: "e1", categoria: "documento", tipo: "contrato", titulo: "Contrato temporal", fecha_inicio: fechaT(-60), fecha_vencimiento: fechaT(10), archivo_ruta: "emp/e1/x.pdf", creado_at: `${fechaT(-60)}T10:00:00Z`, anulado: false },
+];
+location.hash = "#/kardex?empleado=e1";
+window.dispatchEvent(new dom.window.Event("hashchange"));
+await esperar(120);
+t = texto();
+assert.match(t, /Faltan: CURP/, "avisa qué documento requerido falta");
+assert.match(t, /Vence en 10 días: Contrato temporal/);
+assert.match(t, /vence \d+ \w+ \d{4}/, "el documento muestra su vencimiento");
+assert.ok(!/Expediente completo/.test(t));
+
+location.hash = "#/expedientes";
+window.dispatchEvent(new dom.window.Event("hashchange"));
+await esperar(150);
+t = texto();
+assert.equal(t.match(/Trabajadores: (\d+)/)[1], t.match(/Con pendientes: (\d+)/)[1], "sin documentos, todos tienen pendientes");
+assert.match(t, /Por vencer: 1/);
+assert.match(t, /Ana López/); assert.match(t, /Luis Martínez/);
+assert.match(t, /Faltan: Contrato, CURP/, "quien no tiene nada, le faltan los dos");
+assert.equal(document.querySelector('.nav a[aria-current="page"]')?.dataset.ruta, "historial");
+
+location.hash = "#/administrar?p=expediente";
+window.dispatchEvent(new dom.window.Event("hashchange"));
+await esperar(150);
+assert.equal(document.getElementById("req-contrato").checked, true);
+assert.equal(document.getElementById("req-rfc").checked, false);
+document.getElementById("req-contrato").checked = false;
+document.getElementById("req-rfc").checked = true;
+document.getElementById("req-guardar").click(); await esperar(150);
+const delReq = llamadas.filter((c) => c[0] === "delete" && c[1] === "documentos_requeridos").at(-1);
+assert.ok(delReq && delReq[2].includes("r-con"), "quita el contrato de los requeridos");
+const insReq = llamadas.filter((c) => c[0] === "insert" && c[1] === "documentos_requeridos").at(-1);
+assert.ok(insReq && insReq[2].length === 1 && insReq[2][0].tipo === "rfc" && insReq[2][0].creado_por === "u1" && insReq[2][0].empresa_id === "emp", "agrega el RFC");
+console.log("OK Expediente: avisos en el kárdex, vista general y documentos requeridos");
+
 // 6. Texto de la base no se interpreta como HTML
 datos.empleados.push({ empresa_id: "emp", id: "e9", nombre: '<img src=x onerror="window.pwned=1">', telefono: "+523300000000", estado: "activo", sede_id: "s1" });
 location.hash = "#/hoy";

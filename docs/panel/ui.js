@@ -8,6 +8,7 @@ import {
   PERIODOS, ETIQUETA_ESTADO_DIA, ENCABEZADOS_CSV_RESUMEN, ENCABEZADOS_CSV_DETALLE, aCSV, errorDePeriodo, filasCSVDetalle, filasCSVResumen, formatearHoras, periodoPredefinido, reporteAsistencia, sumarDias, totalesGenerales,
   CATEGORIAS_KARDEX, TIPOS_KARDEX, TIPOS_CON_CAMBIO, armarKardex, diasDeRango, etiquetaKardex, filtrarKardex, resumenKardex, rutaArchivoKardex, validarEventoKardex,
   NOMBRES_DIA, ZONAS_HORARIAS_MX, diferenciasEmpleado, validarDatosEmpleado, errorDeGeocerca, errorDeHorario, parsearCoordenadas, parsearVigencia, planearCambioHorario, resumenHorario,
+  ETIQUETA_ESTADO_VACACIONES, DOCUMENTOS_REQUERIBLES, estadoExpediente, saldoVacaciones, diasLaborablesDeRango, validarSolicitudVacaciones,
   PERIODICIDADES_SALARIO, armarSalarios, formatearSalario, validarSalario,
   FORMATO_RESPALDO, VERSION_RESPALDO, TABLAS_RESPALDO, ETIQUETA_TABLA_RESPALDO, lotesDeFilas, nombreArchivoRespaldo, validarRespaldo,
 } from "./logic.js";
@@ -298,7 +299,7 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
   }
 
   // ---------- Rutas ----------
-  const RUTAS = { hoy: vistaHoy, equipo: vistaEquipo, historial: vistaHistorial, kardex: vistaKardex, sueldo: vistaSueldo, correcciones: vistaCorrecciones, reportes: vistaReportes, administrar: vistaAdministrar, cuenta: vistaCuenta, mas: vistaCuenta };
+  const RUTAS = { hoy: vistaHoy, equipo: vistaEquipo, historial: vistaHistorial, kardex: vistaKardex, sueldo: vistaSueldo, vacaciones: vistaVacaciones, expedientes: vistaExpedientes, correcciones: vistaCorrecciones, reportes: vistaReportes, administrar: vistaAdministrar, cuenta: vistaCuenta, mas: vistaCuenta };
 
   function rutear() {
     clearInterval(temporizador);
@@ -307,12 +308,13 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
     let nombre = RUTAS[camino] ? (camino === "mas" ? "cuenta" : camino) : "hoy";
     if (!estado.miembro && !["administrar", "cuenta"].includes(nombre)) nombre = "administrar";
     if (nombre === "sueldo" && !puedeAdministrar()) nombre = "hoy";
+    if (["vacaciones", "expedientes"].includes(nombre) && !puedeResolver()) nombre = "hoy";
     if (nombre === "administrar" && !(puedeAdministrar() || estado.plataforma)) nombre = estado.miembro ? "hoy" : "cuenta";
     const parametros = new URLSearchParams(consulta ?? "");
     estado.ruta += 1;
     const miRuta = estado.ruta;
     document.querySelectorAll(".nav a").forEach((a) => {
-      if (a.dataset.ruta === (["kardex", "sueldo"].includes(nombre) ? "historial" : nombre)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+      if (a.dataset.ruta === (["kardex", "sueldo", "vacaciones", "expedientes"].includes(nombre) ? "historial" : nombre)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     });
     const cont = document.getElementById("contenido");
     if (!cont) return; // la pantalla actual no tiene contenido (por ejemplo, el cambio de contraseña)
@@ -1447,13 +1449,14 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
       }
       lista.replaceChildren(esqueletos(4));
       try {
-        const [eventos, horarios, catalogo] = await Promise.all([
+        const [eventos, horarios, catalogo, requeridos] = await Promise.all([
           q(sb.from("kardex_eventos").select("*").eq("empleado_id", empleadoId).order("fecha_inicio", { ascending: false }).order("creado_at", { ascending: false }).limit(1000)),
           q(sb.from("empleado_horarios").select("id,horario_id,vigencia").eq("empleado_id", empleadoId)),
           q(sb.from("horarios").select("id,nombre").eq("empresa_id", eid())),
+          q(sb.from("documentos_requeridos").select("tipo").eq("empresa_id", eid())),
         ]);
         if (!ctx.vigente()) return;
-        datos = { eventos, horarios, nombresHorario: Object.fromEntries(catalogo.map((x) => [x.id, x.nombre])) };
+        datos = { eventos, horarios, nombresHorario: Object.fromEntries(catalogo.map((x) => [x.id, x.nombre])), requeridos: (requeridos ?? []).map((r) => r.tipo) };
         pintarFiltros(); pintar();
       } catch (err) { if (ctx.vigente()) lista.replaceChildren(bloqueError(err, cargar)); }
     }
@@ -1466,6 +1469,8 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
       resumenZona.replaceChildren(h("div", { class: "resumen", style: "margin:.25rem 0 .5rem" },
         dato(`Faltas ${anio}`, r.eventos.falta), dato("Retardos", r.eventos.retardo), dato("Permisos", r.eventos.permiso),
         dato("Días de vacaciones", r.dias.vacaciones), dato("Días de incapacidad", r.dias.incapacidad)));
+      const exp = estadoExpediente({ requeridos: datos.requeridos ?? [], eventos: datos.eventos, hoy: hoyLocal() });
+      resumenZona.append(...avisosExpediente(exp, fmtFecha, (datos.requeridos ?? []).length > 0));
       const items = filtrarKardex(armarKardex({ empleado: emp, eventos: datos.eventos, horarios: datos.horarios, nombresHorario: datos.nombresHorario }), categoria, verAnulados);
       if (!items.length) {
         lista.replaceChildren(h("div", { class: "vacio" }, h("h2", {}, "Sin movimientos en esta categoría"),
@@ -1478,7 +1483,8 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
     function filaEvento(it) {
       const detalleZona = h("div", {});
       const rango = it.fecha_fin && it.fecha_fin !== it.fecha ? `${fmtFecha(it.fecha)} al ${fmtFecha(it.fecha_fin)} · ${diasDeRango(it.fecha, it.fecha_fin)} días` : fmtFecha(it.fecha);
-      const meta = [rango, it.con_goce === true ? "con goce de sueldo" : it.con_goce === false ? "sin goce de sueldo" : null].filter(Boolean).join(" · ");
+      const meta = [rango, it.con_goce === true ? "con goce de sueldo" : it.con_goce === false ? "sin goce de sueldo" : null,
+        it.fecha_vencimiento ? `vence ${fmtFecha(it.fecha_vencimiento)}` : null].filter(Boolean).join(" · ");
       const cambio = it.valor_anterior || it.valor_nuevo ? `${it.valor_anterior || "—"} → ${it.valor_nuevo || "—"}` : null;
       const verDoc = it.archivo_ruta
         ? h("button", { class: "boton boton--secundario boton--chico", type: "button", onclick: (ev) => abrirDocumento(ev.currentTarget, it) }, icono("camara"), "Ver documento")
@@ -1547,6 +1553,9 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
       const archivo = h("input", { class: "entrada", id: "ke-archivo", type: "file", accept: "application/pdf,image/jpeg,image/png,image/webp" });
       const cFin = h("div", { class: "campo" }, h("label", { for: "ke-fin" }, "Hasta (opcional)"), fechaFin);
       const cGoce = h("div", { class: "campo" }, h("label", { for: "ke-goce" }, "Sueldo"), goce);
+      const venc = h("input", { class: "entrada", id: "ke-venc", type: "date" });
+      const cVenc = h("div", { class: "campo" }, h("label", { for: "ke-venc" }, "Vence el (opcional)"), venc,
+        h("p", { class: "nota" }, "Si el documento vence (contrato temporal, certificado...), el panel avisa 30 días antes."));
       const cCambio = h("div", { class: "cuadricula cuadricula--2" }, h("div", { class: "campo" }, h("label", { for: "ke-antes" }, "Antes"), antes), h("div", { class: "campo" }, h("label", { for: "ke-despues" }, "Después"), despues));
       // Dos formas de dar el documento: elegir un archivo (PDF o imagen) o tomar la foto con la cámara del dispositivo.
       const foto = h("input", { id: "ke-foto", type: "file", accept: "image/*", capture: "environment", hidden: true, "aria-label": "Tomar foto del documento" });
@@ -1607,6 +1616,7 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
         cGoce.hidden = c !== "incidencia";
         cCambio.hidden = !(c === "laboral" && TIPOS_CON_CAMBIO.includes(t));
         cArchivo.hidden = c !== "documento";
+        cVenc.hidden = c !== "documento";
       }
       cat.addEventListener("change", ajustar); tipo.addEventListener("change", () => { const c = cat.value, t = tipo.value; cFin.hidden = !(c === "incidencia"); cGoce.hidden = c !== "incidencia"; cCambio.hidden = !(c === "laboral" && TIPOS_CON_CAMBIO.includes(t)); });
       ajustar();
@@ -1618,6 +1628,7 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
           const { errores, valores } = validarEventoKardex({
             categoria: cat.value, tipo: tipo.value, fecha_inicio: fecha.value, fecha_fin: cFin.hidden ? "" : fechaFin.value, titulo: titulo.value, detalle: detalle.value,
             valor_anterior: antes.value, valor_nuevo: despues.value, con_goce: goce.value === "si" ? true : goce.value === "no" ? false : null,
+            fecha_vencimiento: cVenc.hidden ? "" : venc.value,
           }, cat.value === "documento" && f ? { name: f.name, type: f.type, size: f.size } : null, hoyLocal());
           const primero = Object.values(errores)[0];
           if (primero) return falla(primero);
@@ -1625,6 +1636,7 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
           detenerCamara();
           try {
             const carga = { ...valores, empresa_id: estado.miembro.empresa_id, empleado_id: empleadoId, creado_por: estado.sesion.user.id };
+            if (!carga.fecha_vencimiento) delete carga.fecha_vencimiento;
             if (cat.value === "documento") {
               const ruta = rutaArchivoKardex(estado.miembro.empresa_id, empleadoId, crypto.randomUUID(), f.type);
               const { error: errSubir } = await sb.storage.from("kardex").upload(ruta, f, { contentType: f.type, upsert: false });
@@ -1643,7 +1655,7 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
         h("div", { class: "cuadricula cuadricula--2" }, h("div", { class: "campo" }, h("label", { for: "ke-fecha" }, "Fecha"), fecha), cFin),
         cGoce, cCambio,
         h("div", { class: "campo" }, h("label", { for: "ke-detalle" }, "Detalle"), detalle),
-        cArchivo, error,
+        cArchivo, cVenc, error,
         h("div", { class: "formulario__acciones" }, guardar,
           h("button", { class: "boton boton--secundario", type: "button", onclick: () => { detenerCamara(); espacioForm.replaceChildren(); } }, "Cancelar")));
       espacioForm.replaceChildren(form);
@@ -1797,11 +1809,275 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
     await cargar();
   }
 
+  // ---------- Expediente: avisos, vista general y documentos requeridos ----------
+  function avisosExpediente(exp, fmtFecha, hayRequeridos) {
+    const chips = [];
+    if (exp.faltan.length) chips.push(h("div", { class: "chip chip--aviso", "data-aviso": "faltan" }, `Faltan: ${exp.faltan.map((t) => DOCUMENTOS_REQUERIBLES[t] ?? t).join(", ")}`));
+    for (const v of exp.vencidos) chips.push(h("div", { class: "chip chip--rojo", "data-aviso": "vencido" }, `Vencido: ${v.titulo} (${fmtFecha(v.vence)})`));
+    for (const v of exp.porVencer) chips.push(h("div", { class: "chip chip--aviso", "data-aviso": "por-vencer" }, `Vence ${v.dias === 0 ? "hoy" : v.dias === 1 ? "mañana" : `en ${v.dias} días`}: ${v.titulo}`));
+    if (!chips.length && hayRequeridos) chips.push(h("div", { class: "chip chip--ok", "data-aviso": "completo" }, "Expediente completo"));
+    return chips.length ? [h("div", { class: "resumen", style: "margin:.25rem 0 .5rem" }, chips)] : [];
+  }
+
+  async function vistaExpedientes(cont, ctx) {
+    let filtro = "pendientes";
+    const lista = h("div", {});
+    const resumen = h("div", {});
+    const botonesFiltro = h("div", { class: "resumen", role: "group", "aria-label": "Filtrar expedientes" });
+    cont.replaceChildren(
+      h("div", { class: "cabecera" }, h("div", { class: "cabecera__texto" }, h("h1", {}, "Expedientes"),
+        h("p", {}, "Quién tiene documentos pendientes o por vencer"))),
+      pestanasHistorial("expedientes", () => ""), resumen, botonesFiltro, lista);
+    const fmtFecha = (f) => new Intl.DateTimeFormat("es-MX", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${f}T12:00:00Z`)).replace(/\./g, "");
+    lista.replaceChildren(esqueletos(4));
+    let filas = [], requeridos = [];
+    try {
+      const [empleados, reqs, docs] = await Promise.all([
+        q(sb.from("empleados").select("id,nombre,sede_id,estado").eq("empresa_id", eid()).neq("estado", "baja").order("nombre")),
+        q(sb.from("documentos_requeridos").select("tipo").eq("empresa_id", eid())),
+        todasLasFilas(() => sb.from("kardex_eventos").select("id,empleado_id,categoria,tipo,titulo,fecha_inicio,fecha_vencimiento,anulado,creado_at").eq("empresa_id", eid()).eq("categoria", "documento").order("id")),
+      ]);
+      if (!ctx.vigente()) return;
+      requeridos = reqs.map((r) => r.tipo);
+      const porEmpleado = new Map();
+      for (const d of docs) { if (!porEmpleado.has(d.empleado_id)) porEmpleado.set(d.empleado_id, []); porEmpleado.get(d.empleado_id).push(d); }
+      filas = empleados.map((e) => {
+        const hoy = fechaLocal(new Date(), tzPorSede()[e.sede_id] ?? "America/Mexico_City");
+        return { e, exp: estadoExpediente({ requeridos, eventos: porEmpleado.get(e.id) ?? [], hoy }) };
+      });
+    } catch (err) { if (ctx.vigente()) lista.replaceChildren(bloqueError(err, () => vistaExpedientes(cont, ctx))); return; }
+
+    const conPendientes = filas.filter((f) => !f.exp.completo || f.exp.porVencer.length);
+    function pintar() {
+      const dato = (t, v) => h("div", { class: "chip" }, `${t}: ${v}`);
+      resumen.replaceChildren(h("div", { class: "resumen", style: "margin:.25rem 0 .5rem" },
+        dato("Trabajadores", filas.length), dato("Con pendientes", conPendientes.length),
+        dato("Documentos vencidos", filas.reduce((t, f) => t + f.exp.vencidos.length, 0)),
+        dato("Por vencer", filas.reduce((t, f) => t + f.exp.porVencer.length, 0))));
+      const boton = (id, texto) => h("button", { class: "boton boton--secundario boton--chico", type: "button", "aria-pressed": String(filtro === id), onclick: () => { filtro = id; pintar(); } }, texto);
+      botonesFiltro.replaceChildren(boton("pendientes", `Con pendientes (${conPendientes.length})`), boton("todos", `Todos (${filas.length})`));
+      const mostrar = filtro === "pendientes" ? conPendientes : filas;
+      if (!requeridos.length && !conPendientes.length) {
+        lista.replaceChildren(h("div", { class: "vacio" }, h("h2", {}, "Aún no hay documentos requeridos"),
+          h("p", {}, puedeAdministrar() ? "Elige qué documentos pides a todos en Administrar → Expediente." : "El dueño o un administrador elige qué documentos se piden a todos.")));
+        return;
+      }
+      if (!mostrar.length) { lista.replaceChildren(h("div", { class: "vacio" }, h("h2", {}, "Todo en orden"), h("p", {}, "Ningún expediente tiene pendientes."))); return; }
+      lista.replaceChildren(h("ul", { class: "lista" }, mostrar.map(({ e, exp }) => h("li", {},
+        h("div", { class: "renglon" },
+          h("strong", { class: "renglon__titulo" }, e.nombre),
+          h("a", { class: "boton boton--secundario boton--chico", href: `#/kardex?empleado=${encodeURIComponent(e.id)}` }, "Abrir kárdex")),
+        h("div", { class: "renglon__detalle" }, avisosExpediente(exp, fmtFecha, requeridos.length > 0))))));
+    }
+    pintar();
+  }
+
+  // Administrar → Expediente: qué documentos se piden a todos los trabajadores.
+  async function pintarExpedienteAdmin(zona, ctx) {
+    zona.replaceChildren(esqueletos(2));
+    let actuales;
+    try { actuales = (await q(sb.from("documentos_requeridos").select("tipo").eq("empresa_id", eid()))).map((r) => r.tipo); }
+    catch (err) { zona.replaceChildren(bloqueError(err, () => pintarExpedienteAdmin(zona, ctx))); return; }
+    const cajas = Object.entries(DOCUMENTOS_REQUERIBLES).map(([tipo, texto]) => ({
+      tipo, caja: h("input", { type: "checkbox", id: `req-${tipo}`, checked: actuales.includes(tipo) }), texto }));
+    const guardar = h("button", { class: "boton boton--primario", type: "button", id: "req-guardar" }, "Guardar");
+    guardar.addEventListener("click", async () => {
+      const quiero = cajas.filter((c) => c.caja.checked).map((c) => c.tipo);
+      const quitar = actuales.filter((t) => !quiero.includes(t));
+      const poner = quiero.filter((t) => !actuales.includes(t));
+      guardar.disabled = true; guardar.setAttribute("aria-busy", "true");
+      try {
+        if (quitar.length) await q(sb.from("documentos_requeridos").delete().eq("empresa_id", eid()).in("tipo", quitar));
+        if (poner.length) await q(sb.from("documentos_requeridos").insert(poner.map((tipo) => ({ empresa_id: eid(), tipo, creado_por: estado.sesion.user.id }))));
+        actuales = quiero;
+        avisar("Listo: se guardaron los documentos requeridos.");
+      } catch (err) { avisar(mensajeDeError(err), "error"); }
+      guardar.disabled = false; guardar.removeAttribute("aria-busy");
+    });
+    zona.replaceChildren(h("div", { class: "formulario" },
+      h("h2", {}, "Documentos que pides a todos"),
+      h("p", { class: "nota" }, "El panel avisa en el Kárdex y en Expedientes quién todavía no tiene alguno de estos documentos. Los vencimientos se capturan al subir cada documento."),
+      ...cajas.map((c) => h("label", { class: "nota", style: "display:flex; gap:.5rem; align-items:center; margin:.3rem 0" }, c.caja, c.texto)),
+      h("div", { class: "formulario__acciones" }, guardar)));
+  }
+
+  // ---------- Vacaciones ----------
+  async function vistaVacaciones(cont, ctx) {
+    let empleados = [];
+    let empleadoId = ctx.parametros?.get("empleado") ?? "";
+    let filas = [];
+    const selEmp = h("select", { class: "entrada", id: "v-emp", "aria-label": "Trabajador" });
+    const espacioForm = h("div", {});
+    const saldoZona = h("div", {});
+    const lista = h("div", {});
+    cont.replaceChildren(
+      h("div", { class: "cabecera" },
+        h("div", { class: "cabecera__texto" }, h("h1", {}, "Vacaciones"), h("p", {}, "Saldo, solicitudes y aprobación")),
+        h("div", { class: "cabecera__acciones" },
+          h("button", { class: "boton boton--primario", type: "button", id: "v-agregar", onclick: () => formulario() }, icono("agregar"), "Registrar solicitud"))),
+      pestanasHistorial("vacaciones", () => empleadoId),
+      h("div", { class: "formulario", style: "margin-bottom:.75rem" }, h("div", { class: "campo" }, h("label", { for: "v-emp" }, "Trabajador"), selEmp)),
+      espacioForm, saldoZona, lista);
+
+    const empleadoActual = () => empleados.find((e) => e.id === empleadoId);
+    const hoyLocal = () => fechaLocal(new Date(), tzPorSede()[empleadoActual()?.sede_id] ?? "America/Mexico_City");
+    const fmtFecha = (f) => new Intl.DateTimeFormat("es-MX", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${f}T12:00:00Z`)).replace(/\./g, "");
+    const saldoActual = () => saldoVacaciones({ fecha_ingreso: empleadoActual()?.fecha_ingreso, solicitudes: filas, hoy: hoyLocal() });
+
+    async function cargar() {
+      espacioForm.replaceChildren(); saldoZona.replaceChildren();
+      if (!empleadoId || !empleadoActual()) {
+        lista.replaceChildren(h("div", { class: "vacio" }, h("p", {}, "Elige un trabajador para ver sus vacaciones.")));
+        return;
+      }
+      lista.replaceChildren(esqueletos(3));
+      try {
+        filas = await q(sb.from("vacaciones_solicitudes").select("*").eq("empleado_id", empleadoId).order("fecha_inicio", { ascending: false }).limit(500));
+        if (!ctx.vigente()) return;
+        pintar();
+      } catch (err) { if (ctx.vigente()) lista.replaceChildren(bloqueError(err, cargar)); }
+    }
+
+    function pintar() {
+      const sd = saldoActual();
+      const dato = (t, v, extra = "") => h("div", { class: `chip${extra}` }, `${t}: ${v}`);
+      if (sd.sinFecha) {
+        saldoZona.replaceChildren(h("p", { class: "nota", id: "v-sin-fecha", style: "margin:.25rem 0 .5rem" }, "Este trabajador no tiene fecha de ingreso, por eso no se puede calcular su saldo. Captúrala en Equipo."));
+      } else {
+        saldoZona.replaceChildren(h("div", { class: "resumen", style: "margin:.25rem 0 .5rem", id: "v-saldo" },
+          dato("Antigüedad", `${sd.anios} ${sd.anios === 1 ? "año" : "años"}`),
+          dato("Acumulado por ley", `${sd.derecho} días`),
+          dato("Aprobados", `${sd.aprobados} días`),
+          dato("Disponible", `${sd.disponible} días`, sd.disponible < 0 ? " chip--rojo" : " chip--ok"),
+          sd.pendientes ? dato("Pendientes de aprobar", `${sd.pendientes} días`, " chip--aviso") : null,
+          sd.proximoAniversario ? dato("Próximo aniversario", `${fmtFecha(sd.proximoAniversario)} (+${sd.diasDelProximoAnio} días)`) : null));
+      }
+      if (!filas.length) { lista.replaceChildren(h("div", { class: "vacio" }, h("h2", {}, "Sin solicitudes"), h("p", {}, "Usa «Registrar solicitud» para guardar la primera."))); return; }
+      lista.replaceChildren(h("ul", { class: "lista" }, filas.map(fila)));
+    }
+
+    function fila(it) {
+      const zona = h("div", {});
+      const meta = [`${fmtFecha(it.fecha_inicio)} al ${fmtFecha(it.fecha_fin)}`, `${it.dias} ${it.dias === 1 ? "día" : "días"}`, it.comentario].filter(Boolean).join(" · ");
+      const chip = { pendiente: " chip--aviso", aprobada: " chip--ok", rechazada: " chip--rojo", cancelada: " chip--baja" }[it.estado] ?? "";
+      const acciones = [];
+      if (puedeAdministrar() && it.estado === "pendiente") {
+        acciones.push(h("button", { class: "boton boton--primario boton--chico", type: "button", "data-accion": "aprobar", onclick: (ev) => resolver(it, true, ev.currentTarget) }, "Aprobar"),
+          h("button", { class: "boton boton--secundario boton--chico", type: "button", "data-accion": "rechazar", onclick: () => formularioMotivo(it, zona, "rechazar") }, "Rechazar"));
+      }
+      if (puedeAdministrar() && ["pendiente", "aprobada"].includes(it.estado)) {
+        acciones.push(h("button", { class: "boton boton--secundario boton--chico", type: "button", "data-accion": "cancelar", onclick: () => formularioMotivo(it, zona, "cancelar") }, "Cancelar"));
+      }
+      return h("li", {},
+        h("div", { class: "renglon" },
+          h("span", { class: `chip${chip}` }, ETIQUETA_ESTADO_VACACIONES[it.estado] ?? it.estado),
+          h("strong", { class: "renglon__titulo", title: meta, style: ["rechazada", "cancelada"].includes(it.estado) ? "text-decoration:line-through; opacity:.6" : "" }, meta),
+          ...acciones),
+        it.comentario_resolucion && h("div", { class: "renglon__detalle fila__sub", style: "white-space:pre-wrap" }, `${it.estado === "rechazada" ? "Rechazada" : it.estado === "cancelada" ? "Cancelada" : "Nota"}: ${it.comentario_resolucion}`),
+        h("div", { class: "renglon__detalle" }, zona));
+    }
+
+    async function resolver(it, aprobar, boton, comentario = null) {
+      if (boton) { boton.disabled = true; boton.setAttribute("aria-busy", "true"); }
+      try {
+        await q(sb.rpc("resolver_vacaciones", { p_id: it.id, p_aprobar: aprobar, p_comentario: comentario }));
+        avisar(aprobar ? "Aprobada. Quedó anotada en el kárdex." : "Solicitud rechazada."); await cargar();
+      } catch (err) { avisar(mensajeDeError(err), "error"); if (boton) { boton.disabled = false; boton.removeAttribute("aria-busy"); } }
+    }
+
+    function formularioMotivo(it, zona, que) {
+      if (zona.firstChild) { zona.replaceChildren(); return; }
+      const cancelar = que === "cancelar";
+      const motivo = h("textarea", { class: "entrada", maxlength: "300", "aria-label": cancelar ? "Motivo de la cancelación" : "Motivo del rechazo", placeholder: cancelar ? "¿Por qué se cancela? (queda guardado)" : "¿Por qué se rechaza? (queda guardado)" });
+      const error = h("div", { class: "error-campo", role: "alert", hidden: true });
+      let confirmando = false;
+      const etiqueta = cancelar ? "Cancelar vacaciones" : "Rechazar solicitud";
+      const boton = h("button", { class: "boton boton--peligro boton--chico", type: "button" }, etiqueta);
+      boton.addEventListener("click", async () => {
+        error.hidden = true;
+        if (motivo.value.trim().length < 3) { error.textContent = "Escribe el motivo (al menos unas palabras)."; error.hidden = false; return; }
+        if (cancelar && !confirmando) { confirmando = true; boton.textContent = "Confirmar cancelación"; setTimeout(() => { confirmando = false; boton.textContent = etiqueta; }, 5000); return; }
+        boton.disabled = true; boton.setAttribute("aria-busy", "true");
+        try {
+          if (cancelar) { await q(sb.rpc("cancelar_vacaciones", { p_id: it.id, p_motivo: motivo.value.trim() })); avisar("Vacaciones canceladas."); await cargar(); }
+          else await resolver(it, false, null, motivo.value.trim());
+        } catch (err) { error.textContent = mensajeDeError(err); error.hidden = false; boton.disabled = false; boton.removeAttribute("aria-busy"); }
+      });
+      zona.replaceChildren(h("div", { class: "formulario" }, h("div", { class: "campo" }, motivo), error,
+        h("div", { class: "formulario__acciones" }, boton, h("button", { class: "boton boton--secundario boton--chico", type: "button", onclick: () => zona.replaceChildren() }, "Volver"))));
+      motivo.focus();
+    }
+
+    function formulario() {
+      if (espacioForm.firstChild) { espacioForm.replaceChildren(); return; }
+      if (!empleadoActual()) { avisar("Primero elige un trabajador.", "error"); return; }
+      const hoy = hoyLocal();
+      const inicio = h("input", { class: "entrada", id: "v-inicio", type: "date", value: hoy });
+      const fin = h("input", { class: "entrada", id: "v-fin", type: "date", value: hoy });
+      const dias = h("input", { class: "entrada", id: "v-dias", inputmode: "numeric", value: String(Math.max(1, diasLaborablesDeRango(hoy, hoy))) });
+      const comentario = h("input", { class: "entrada", id: "v-comentario", maxlength: "500", placeholder: "Comentario (opcional)" });
+      const aprobar = puedeAdministrar() ? h("input", { type: "checkbox", id: "v-aprobar", checked: true }) : null;
+      const aviso = h("p", { class: "nota", id: "v-aviso", hidden: true });
+      const error = h("div", { class: "error-campo", role: "alert", hidden: true });
+      const guardar = h("button", { class: "boton boton--primario", type: "submit", id: "v-guardar" }, "Guardar solicitud");
+      function sugerir() {
+        const n = diasLaborablesDeRango(inicio.value, fin.value);
+        if (n) dias.value = String(n);
+        revisar();
+      }
+      function revisar() {
+        const sd = saldoActual(); const n = Number(dias.value);
+        aviso.hidden = sd.sinFecha || !(n > sd.disponible);
+        aviso.textContent = `Ojo: pide ${n} días y el saldo disponible es ${sd.disponible}. Se puede guardar de todos modos si la empresa lo concede.`;
+      }
+      inicio.addEventListener("change", sugerir); fin.addEventListener("change", sugerir); dias.addEventListener("input", revisar);
+      const form = h("form", { class: "formulario", novalidate: true, onsubmit: async (ev) => {
+        ev.preventDefault(); error.hidden = true;
+        const falla = validarSolicitudVacaciones({ inicio: inicio.value, fin: fin.value, dias: dias.value });
+        if (falla) { error.textContent = falla; error.hidden = false; return; }
+        guardar.disabled = true; guardar.setAttribute("aria-busy", "true");
+        try {
+          await q(sb.rpc("solicitar_vacaciones", { p_empleado: empleadoId, p_inicio: inicio.value, p_fin: fin.value, p_dias: Number(dias.value),
+            p_comentario: comentario.value.trim() || null, p_aprobar: !!aprobar?.checked }));
+          avisar(aprobar?.checked ? "Vacaciones aprobadas y anotadas en el kárdex." : "Solicitud guardada; falta que la apruebe el dueño o un administrador."); await cargar();
+        } catch (err) {
+          error.textContent = /exclusion|conflicts|traslap/i.test(err?.message ?? "") || err?.code === "23P01" ? "Ya hay vacaciones pendientes o aprobadas que se empalman con esas fechas." : mensajeDeError(err);
+          error.hidden = false; guardar.disabled = false; guardar.removeAttribute("aria-busy");
+        }
+      } },
+        h("h2", {}, `Registrar vacaciones de ${empleadoActual().nombre}`),
+        h("div", { class: "cuadricula cuadricula--2" },
+          h("div", { class: "campo" }, h("label", { for: "v-inicio" }, "Primer día"), inicio),
+          h("div", { class: "campo" }, h("label", { for: "v-fin" }, "Último día"), fin)),
+        h("div", { class: "campo" }, h("label", { for: "v-dias" }, "Días que se descuentan"), dias,
+          h("p", { class: "nota" }, "Se sugieren los días del periodo sin domingos; cámbialo si el trabajador descansa otro día.")),
+        aviso,
+        h("div", { class: "campo" }, h("label", { for: "v-comentario" }, "Comentario"), comentario),
+        aprobar && h("label", { class: "nota", style: "display:flex; gap:.5rem; align-items:center; margin:.3rem 0" }, aprobar, "Aprobar de una vez"),
+        error,
+        h("div", { class: "formulario__acciones" }, guardar,
+          h("button", { class: "boton boton--secundario", type: "button", onclick: () => espacioForm.replaceChildren() }, "Cancelar")));
+      espacioForm.replaceChildren(form);
+      revisar();
+      inicio.focus();
+    }
+
+    try {
+      empleados = await q(sb.from("empleados").select("id,nombre,sede_id,estado,fecha_ingreso").eq("empresa_id", eid()).order("nombre"));
+    } catch (err) { if (ctx.vigente()) cont.replaceChildren(bloqueError(err, () => vistaVacaciones(cont, ctx))); return; }
+    if (!ctx.vigente()) return;
+    selEmp.replaceChildren(h("option", { value: "" }, "Elige un trabajador"),
+      ...empleados.map((e) => h("option", { value: e.id, selected: e.id === empleadoId }, e.estado === "baja" ? `${e.nombre} (baja)` : e.nombre)));
+    selEmp.addEventListener("change", () => { empleadoId = selEmp.value; cargar(); });
+    await cargar();
+  }
+
   // Dos pestañas hermanas: las checadas del trabajador (Historial) y su expediente (Kárdex).
   function pestanasHistorial(actual, empleadoDe) {
     const enlace = (id, texto) => h("a", { class: "boton boton--secundario boton--chico", "aria-pressed": String(actual === id),
       href: `#/${id}`, onclick: (ev) => { const e = empleadoDe(); if (e) { ev.preventDefault(); location.hash = `#/${id}?empleado=${encodeURIComponent(e)}`; } } }, texto);
-    return h("div", { class: "resumen" }, enlace("historial", "Checadas"), enlace("kardex", "Kárdex"), puedeAdministrar() && enlace("sueldo", "Sueldo"));
+    return h("div", { class: "resumen" }, enlace("historial", "Checadas"), enlace("kardex", "Kárdex"),
+      puedeResolver() && enlace("vacaciones", "Vacaciones"), puedeResolver() && enlace("expedientes", "Expedientes"), puedeAdministrar() && enlace("sueldo", "Sueldo"));
   }
 
   // ---------- Administrar ----------
@@ -1859,7 +2135,7 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
     const verUsuarios = puedeAdministrar();
     const verEmpresas = estado.plataforma;
     const opciones = [];
-    if (verUsuarios) opciones.push(["usuarios", "Usuarios", pintarUsuarios], ["lugares", "Lugares", pintarLugares], ["horarios", "Horarios", pintarHorarios], ["respaldo", "Respaldo", pintarRespaldo]);
+    if (verUsuarios) opciones.push(["usuarios", "Usuarios", pintarUsuarios], ["lugares", "Lugares", pintarLugares], ["horarios", "Horarios", pintarHorarios], ["expediente", "Expediente", pintarExpedienteAdmin], ["respaldo", "Respaldo", pintarRespaldo]);
     if (verEmpresas) opciones.push(["empresas", "Empresas", pintarEmpresas]);
     let pestana = ctx.parametros?.get("p");
     if (!opciones.some(([id]) => id === pestana)) pestana = opciones[0][0];
@@ -2614,6 +2890,8 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
           h("li", {}, h("strong", {}, "Equipo: "), "agrega al empleado y mándale la invitación por WhatsApp (enlace o código QR); él solo acepta el aviso de privacidad."),
           h("li", {}, h("strong", {}, "Historial: "), "elige a un trabajador y un rango de fechas para ver todos sus registros. Toca Corregir para cambiar la hora o el tipo, o anular un registro, y Agregar registro si olvidó dar entrada o salida. Siempre pide un motivo."),
           h("li", {}, h("strong", {}, "Kárdex: "), "el expediente de cada trabajador (pestaña Kárdex junto a Historial, o el botón Kárdex en Equipo). Guarda su historia laboral (alta, cambios de puesto, sede, horario o sueldo, baja), incidencias (faltas, retardos, permisos, incapacidades, vacaciones), notas y sanciones, y documentos en PDF o imagen. Los eventos no se editan ni se borran: solo el dueño o un administrador pueden anularlos, con motivo."),
+          h("li", {}, h("strong", {}, "Vacaciones: "), "junto a Kárdex. Muestra los días que le corresponden a cada trabajador según su antigüedad (tabla de la Ley Federal del Trabajo), los aprobados y los que le quedan. Registra la solicitud; el dueño o un administrador la aprueba (al aprobar queda anotada en el kárdex) o la rechaza. El saldo necesita la fecha de ingreso del trabajador."),
+          h("li", {}, h("strong", {}, "Expedientes: "), "quién tiene documentos pendientes o por vencer. El dueño o un administrador elige qué documentos se piden a todos en Administrar → Expediente; al subir un documento al kárdex se puede indicar cuándo vence y el panel avisa 30 días antes."),
           h("li", {}, h("strong", {}, "Correcciones: "), "los registros originales nunca se editan ni se borran. Cada cambio queda con quién lo hizo, cuándo y por qué. Aquí se aprueban las que pide el empleado desde WhatsApp."),
           h("li", {}, h("strong", {}, "Reportes: "), "asistencias, faltas, retardos y horas por periodo; se descargan en Excel, CSV o PDF."),
           h("li", {}, h("strong", {}, "Señales: "), "una señal no acusa a nadie; solo avisa que conviene revisar el registro.")),

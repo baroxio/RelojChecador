@@ -104,7 +104,7 @@ function tabla(nombre) {
     range(a2, z) { rango = [a2, z]; return b; }, order() { return b; }, limit() { return b; },
     in(c, vs) { filtros.push((r) => vs.includes(r[c])); return b; },
     single() { unico = true; return b; },
-    insert(v) { modo = "insertar"; carga = v; return b; }, update() { modo = "escritura"; return b; },
+    insert(v) { modo = "insertar"; carga = v; return b; }, update() { modo = "escritura"; return b; }, delete() { modo = "escritura"; return b; },
     then(ok, mal) { return Promise.resolve().then(() => {
       if (modo === "insertar") {
         // Solo en la memoria de esta página: al recargar vuelve todo a como estaba.

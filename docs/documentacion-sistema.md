@@ -2,7 +2,7 @@
 
 Control de asistencia por WhatsApp para empresas mexicanas. El empleado registra entrada, salida y pausas desde su WhatsApp (con ubicación y selfie); el dueño o supervisor lo ve y lo corrige en un panel web instalable.
 
-Versión del panel: **2.3.0**. Actualizado: 2026-12-23. Este documento resume cómo está armado hoy; el detalle de cada parte está en los documentos enlazados al final.
+Versión del panel: **2.4.0**. Actualizado: 2026-12-23. Este documento resume cómo está armado hoy; el detalle de cada parte está en los documentos enlazados al final.
 
 ![Mapa de tecnologías](img/mapa-tecnologias.svg)
 
@@ -80,9 +80,20 @@ Pestaña **Sueldo** junto a Checadas y Kárdex (`#/sueldo?empleado=ID`), **solo 
 
 Los salarios no se editan ni se borran: solo se **anulan**, con motivo, y quedan marcados en el historial. Solo puede haber un salario por empleado y fecha de vigencia (uno anulado libera la fecha). Se escribe únicamente con las funciones `registrar_salario` y `anular_salario`; la primera deja además un movimiento «Sueldo registrado» o «Cambio de sueldo» en el kárdex **sin el monto**, porque el kárdex sí lo ve el supervisor. Los movimientos quedan en `bitacora` (que leen solo dueño y administrador). Tabla `empleado_salarios`, migración `20261223000100_salarios_empleado.sql`. El respaldo por archivo del panel **no incluye** salarios; sí van en el respaldo diario del NAS (la base completa).
 
+### 2.8 Vacaciones
+Pestaña **Vacaciones** junto a Checadas y Kárdex (`#/vacaciones?empleado=ID`), para dueño, administrador y supervisor (este último solo de sus sedes). Arriba se ve el **saldo**: años de servicio, días acumulados por ley, aprobados, disponibles y pendientes de aprobar, más la fecha del próximo aniversario. Los días que corresponden salen de la tabla del art. 76 de la Ley Federal del Trabajo (reforma 2023): 12, 14, 16, 18 y 20 días del año 1 al 5; 22 del 6 al 10 y 2 más por cada cinco años. El saldo es **acumulado** (no modela la prescripción) y necesita la **fecha de ingreso** del trabajador.
+
+Flujo: quien captura (dueño, administrador o supervisor de la sede) registra primer y último día y los **días que se descuentan** (el panel sugiere los del periodo sin domingos; se puede cambiar). La solicitud queda *pendiente* y el dueño o un administrador la **aprueba** o la **rechaza** (con motivo); el dueño o administrador pueden aprobarla de una vez al registrarla. Al aprobar se anota en el kárdex como incidencia «Vacaciones» con goce, lo que alimenta el resumen anual; **cancelar** una aprobada (con motivo) anula ese renglón del kárdex. Pasarse del saldo avisa pero no bloquea. La base impide dos solicitudes pendientes o aprobadas que se empalmen. Todo se escribe con `solicitar_vacaciones`, `resolver_vacaciones` y `cancelar_vacaciones` (la tabla `vacaciones_solicitudes` no admite escritura directa) y queda en `bitacora`. Migración `20261223000200_vacaciones.sql`. El respaldo por archivo del panel **no incluye** las solicitudes (sí el respaldo diario del NAS); sus días aprobados sí viajan como renglones del kárdex.
+
+### 2.9 Expedientes: documentos requeridos y vencimientos
+- **Documentos requeridos:** Administrar → **Expediente** (dueño y administrador) elige qué documentos se piden a todos los trabajadores: contrato, identificación, CURP, RFC, NSS, comprobante de domicilio y certificado médico. Tabla `documentos_requeridos`. Hay una sola lista por empresa (no por puesto: el trabajador aún no tiene un campo de perfil).
+- **Vencimiento:** al subir un documento al kárdex se puede indicar «Vence el» (columna `fecha_vencimiento`, solo para documentos). Para cada tipo vale el documento más reciente no anulado: subir uno nuevo reemplaza al vencido.
+- **Avisos:** en el Kárdex del trabajador aparecen «Faltan: …», «Vencido: …», «Vence en N días: …» (30 días de aviso) o «Expediente completo». La pestaña **Expedientes** (`#/expedientes`) lista a todos los trabajadores que no están de baja, con sus pendientes, y enlaza a su kárdex. Un documento no requerido con vencimiento también avisa.
+- Ven los avisos dueño, administrador y supervisor (de sus sedes). Migración `20261223000300_expediente_requerido.sql`.
+
 ## 3. Modelo de datos (resumen)
 
-Tablas principales: `empresas`, `sedes`, `geocercas`, `miembros` y `miembro_sedes`, `horarios` y `horario_dias`, `empleados`, `vinculos_whatsapp`, `invitaciones`, `consentimientos`, `sesiones_registro`, `registros`, `correcciones`, `kardex_eventos`, `empleado_salarios`, `medios`, `mensajes_whatsapp`, `numeros_whatsapp`, `bitacora`, `dias_festivos`. Detalle y diagrama en [`esquema-bd.md`](esquema-bd.md).
+Tablas principales: `empresas`, `sedes`, `geocercas`, `miembros` y `miembro_sedes`, `horarios` y `horario_dias`, `empleados`, `vinculos_whatsapp`, `invitaciones`, `consentimientos`, `sesiones_registro`, `registros`, `correcciones`, `kardex_eventos`, `empleado_salarios`, `vacaciones_solicitudes`, `documentos_requeridos`, `medios`, `mensajes_whatsapp`, `numeros_whatsapp`, `bitacora`, `dias_festivos`. Detalle y diagrama en [`esquema-bd.md`](esquema-bd.md).
 
 Decisiones que conviene recordar:
 - **Multiempresa:** `empresa_id` en cada fila y llaves foráneas compuestas `(id, empresa_id)`; la base impide mezclar empresas.
@@ -96,7 +107,7 @@ Decisiones que conviene recordar:
 |---|---|
 | Administrador de plataforma | Crear empresas y sus dueños. |
 | Dueño / admin | Todo en su empresa (incluye ver y registrar el sueldo de cada trabajador): usuarios, sedes, geocercas, horarios, empleados, correcciones, anular eventos del kárdex y decidir si se pide y guarda la selfie. |
-| Supervisor | Ver y corregir solo las sedes que se le asignan; ver y agregar kárdex de esas sedes. |
+| Supervisor | Ver y corregir solo las sedes que se le asignan; ver y agregar kárdex de esas sedes; capturar solicitudes de vacaciones y ver el estado de los expedientes de esas sedes (no aprueba vacaciones ni ve sueldos). |
 
 - RLS en todas las tablas; el supervisor ve solo sus sedes.
 - Las escrituras operativas (bot, usuarios) usan la clave de servicio **solo dentro de las Edge Functions**.
@@ -128,6 +139,7 @@ Los mensajes de servicio (respuestas dentro de las 24 h posteriores a un mensaje
 | Esquema y RLS | `supabase/tests/esquema_prueba.sql` (en el SQL Editor) |
 | Respaldo | `bash tests/respaldo/prueba.sh` |
 | Sueldo (base y permisos) | `cd tests/importar && node salarios.prueba.mjs` (PGlite) |
+| Vacaciones y expedientes (base y permisos) | `cd tests/importar && node vacaciones.prueba.mjs` (PGlite) |
 | Restaurar por archivo | `cd tests/importar && node prueba.mjs` (PGlite, Postgres real sin instalar nada; requiere `npm install @electric-sql/pglite`) |
 
 ## 7. Operación diaria
@@ -155,6 +167,7 @@ La versión se ve en el panel, en **Cuenta → Versión de la aplicación**, y v
 
 | Versión | Fecha | Qué trae |
 |---|---|---|
+| **2.4.0** | 2026-12-23 | **Vacaciones:** saldo por antigüedad (tabla de la LFT), solicitudes, aprobación, rechazo y cancelación con motivo; al aprobar se anota en el kárdex. **Expedientes:** el dueño elige los documentos requeridos (Administrar → Expediente), los documentos pueden llevar fecha de vencimiento y el panel avisa quién tiene el expediente incompleto o documentos vencidos o por vencer (en el Kárdex y en la pestaña Expedientes). Requiere las migraciones `20261223000200` y `20261223000300`. |
 | **2.3.0** | 2026-12-23 | Pestaña **Sueldo**: historial de salario por empleado (monto, periodicidad, vigente desde y motivo), visible solo para dueño y administrador. No se edita ni se borra, solo se anula con motivo; deja un movimiento en el kárdex sin el monto. Requiere la migración `20261223000100` (tabla `empleado_salarios` y funciones `registrar_salario` y `anular_salario`). |
 | **2.2.0** | 2026-12-11 | Administrar → **Respaldo**: el dueño o administrador descarga un archivo (`.json`) con empleados, registros, correcciones, horarios, sedes y kárdex de su empresa, para guardarlo en una PC o USB, y puede **restaurarlo** desde ese archivo. Restaurar solo agrega lo que falta (nunca cambia ni borra) y se puede repetir. El archivo lleva una huella que detecta si se dañó. No incluye selfies, adjuntos del kárdex ni usuarios del panel. Requiere la migración `20261211000200` (función `importar_respaldo`). |
 | 2.1.5+ | 2026-12-11 | Sin cambio de versión del panel: la selfie queda **apagada por defecto** en todas las empresas (migración `20261211000100`); cada empresa la activa si la pide. |

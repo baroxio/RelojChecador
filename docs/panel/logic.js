@@ -771,7 +771,7 @@ export function diasDeRango(inicio, fin) {
  * Valida el formulario de un evento del kárdex. Devuelve { errores, valores }.
  * `archivo` es { name, type, size } o null.
  */
-export function validarEventoKardex({ categoria, tipo, fecha_inicio, fecha_fin, titulo, detalle, valor_anterior, valor_nuevo, con_goce }, archivo, hoy) {
+export function validarEventoKardex({ categoria, tipo, fecha_inicio, fecha_fin, titulo, detalle, valor_anterior, valor_nuevo, con_goce, fecha_vencimiento }, archivo, hoy) {
   const errores = {};
   if (!TIPOS_KARDEX[categoria]?.[tipo]) errores.tipo = "Elige el tipo.";
   const ini = String(fecha_inicio ?? "").trim();
@@ -792,12 +792,16 @@ export function validarEventoKardex({ categoria, tipo, fecha_inicio, fecha_fin, 
     else if (archivo.size > MAX_BYTES_DOCUMENTO) errores.archivo = "El archivo pesa más de 10 MB.";
     else if (archivo.size <= 0) errores.archivo = "El archivo está vacío.";
   }
+  const venc = categoria === "documento" ? String(fecha_vencimiento ?? "").trim() || null : null;
+  if (venc && !fechaOk(venc)) errores.fecha_vencimiento = "La fecha de vencimiento no es válida.";
+  else if (venc && fechaOk(ini) && venc < ini) errores.fecha_vencimiento = "El vencimiento no puede ser anterior a la fecha del documento.";
   const cambio = categoria === "laboral" && TIPOS_CON_CAMBIO.includes(tipo);
   const valores = {
     categoria, tipo, fecha_inicio: ini, fecha_fin: fin, titulo: tit, detalle: det,
     valor_anterior: cambio ? String(valor_anterior ?? "").trim().slice(0, 200) || null : null,
     valor_nuevo: cambio ? String(valor_nuevo ?? "").trim().slice(0, 200) || null : null,
     con_goce: categoria === "incidencia" && typeof con_goce === "boolean" ? con_goce : null,
+    fecha_vencimiento: venc,
   };
   return { errores, valores };
 }
@@ -818,7 +822,7 @@ export function armarKardex({ empleado, eventos = [], horarios = [], nombresHora
     origen: "evento", id: e.id, categoria: e.categoria, tipo: e.tipo, fecha: e.fecha_inicio, fecha_fin: e.fecha_fin ?? null,
     titulo: e.titulo, detalle: e.detalle ?? null, valor_anterior: e.valor_anterior ?? null, valor_nuevo: e.valor_nuevo ?? null,
     con_goce: e.con_goce ?? null, archivo_ruta: e.archivo_ruta ?? null, archivo_nombre: e.archivo_nombre ?? null,
-    archivo_mime: e.archivo_mime ?? null, archivo_bytes: e.archivo_bytes ?? null,
+    archivo_mime: e.archivo_mime ?? null, archivo_bytes: e.archivo_bytes ?? null, fecha_vencimiento: e.fecha_vencimiento ?? null,
     creado_at: e.creado_at ?? null, anulado: !!e.anulado, motivo_anulacion: e.motivo_anulacion ?? null, anulado_at: e.anulado_at ?? null,
   }));
   const manual = (tipo, fecha) => eventos.some((e) => e.categoria === "laboral" && e.tipo === tipo && e.fecha_inicio === fecha && !e.anulado);
@@ -934,4 +938,102 @@ export function armarSalarios(filas, hoy) {
   return [...(filas ?? [])]
     .sort((a, b) => b.vigente_desde.localeCompare(a.vigente_desde) || b.creado_at.localeCompare(a.creado_at))
     .map((f) => ({ ...f, vigente: vigente?.id === f.id, futuro: !f.anulado && f.vigente_desde > hoy, variacion: variacion.get(f.id) ?? null }));
+}
+
+// ---------- Vacaciones ----------
+export const ETIQUETA_ESTADO_VACACIONES = { pendiente: "Pendiente", aprobada: "Aprobada", rechazada: "Rechazada", cancelada: "Cancelada" };
+
+/** Días de vacaciones del año de servicio n (Ley Federal del Trabajo, art. 76, vigente desde 2023). */
+export function diasDeVacacionesLFT(n) {
+  if (!Number.isInteger(n) || n < 1) return 0;
+  if (n <= 5) return 10 + 2 * n;       // 12, 14, 16, 18, 20
+  return 22 + 2 * Math.floor((n - 6) / 5); // 6-10: 22, 11-15: 24, 16-20: 26...
+}
+
+/** Años de servicio completos a la fecha `hoy` (AAAA-MM-DD). 0 si aún no cumple el primero o no hay fecha. */
+export function aniosDeServicio(fechaIngreso, hoy) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(fechaIngreso ?? "") || !/^\d{4}-\d{2}-\d{2}$/.test(hoy ?? "") || fechaIngreso > hoy) return 0;
+  let n = Number(hoy.slice(0, 4)) - Number(fechaIngreso.slice(0, 4));
+  if (hoy.slice(5) < fechaIngreso.slice(5)) n -= 1;
+  return Math.max(0, n);
+}
+
+/** Días del rango sin contar domingos (sugerencia para «días a descontar»; se puede cambiar). */
+export function diasLaborablesDeRango(inicio, fin) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(inicio ?? "") || !/^\d{4}-\d{2}-\d{2}$/.test(fin ?? "") || fin < inicio) return 0;
+  let n = 0;
+  for (let d = new Date(`${inicio}T12:00:00Z`), f = new Date(`${fin}T12:00:00Z`); d <= f; d.setUTCDate(d.getUTCDate() + 1)) {
+    if (d.getUTCDay() !== 0) n += 1;
+  }
+  return n;
+}
+
+/**
+ * Saldo de vacaciones: lo que le corresponde por todos sus años de servicio cumplidos, menos lo ya aprobado.
+ * No modela la prescripción de la ley: el saldo es acumulado. Con solicitudes = filas de vacaciones_solicitudes.
+ */
+export function saldoVacaciones({ fecha_ingreso, solicitudes = [], hoy }) {
+  const anios = aniosDeServicio(fecha_ingreso, hoy);
+  let derecho = 0;
+  for (let n = 1; n <= anios; n++) derecho += diasDeVacacionesLFT(n);
+  const suma = (estado) => solicitudes.filter((s) => s.estado === estado).reduce((t, s) => t + Number(s.dias || 0), 0);
+  const aprobados = suma("aprobada");
+  let proximo = null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(fecha_ingreso ?? "") && fecha_ingreso <= hoy) {
+    proximo = `${Number(fecha_ingreso.slice(0, 4)) + anios + 1}${fecha_ingreso.slice(4)}`;
+  }
+  return {
+    sinFecha: !/^\d{4}-\d{2}-\d{2}$/.test(fecha_ingreso ?? ""),
+    anios, derecho, aprobados, pendientes: suma("pendiente"),
+    disponible: derecho - aprobados,
+    diasDelProximoAnio: diasDeVacacionesLFT(anios + 1), proximoAniversario: proximo,
+  };
+}
+
+/** Revisa la solicitud antes de mandarla. Devuelve null si está bien, o el mensaje. */
+export function validarSolicitudVacaciones({ inicio, fin, dias }) {
+  const ok = (f) => /^\d{4}-\d{2}-\d{2}$/.test(f ?? "") && !Number.isNaN(Date.parse(f));
+  if (!ok(inicio) || !ok(fin)) return "Elige la fecha en que empieza y la fecha en que termina.";
+  if (fin < inicio) return "La fecha final no puede ser anterior a la inicial.";
+  const n = Number(dias);
+  const tope = Math.round((Date.parse(`${fin}T12:00:00Z`) - Date.parse(`${inicio}T12:00:00Z`)) / 86400000) + 1;
+  if (!Number.isInteger(n) || n < 1) return "Escribe cuántos días de vacaciones se descuentan (al menos 1).";
+  if (n > tope) return `Son ${tope} días naturales entre esas fechas; no se pueden descontar ${n}.`;
+  return null;
+}
+
+// ---------- Expediente: documentos requeridos y vencimientos ----------
+/** Documentos que la empresa puede pedir a todos (los mismos que acepta la base de datos). */
+export const DOCUMENTOS_REQUERIBLES = {
+  contrato: "Contrato", identificacion: "Identificación", curp: "CURP", rfc: "RFC", nss: "NSS / IMSS",
+  comprobante_domicilio: "Comprobante de domicilio", certificado_medico: "Certificado médico",
+};
+export const DIAS_AVISO_VENCIMIENTO = 30;
+
+/**
+ * Estado del expediente de un trabajador. `eventos` = filas del kárdex; solo cuentan los documentos no anulados.
+ * Para cada tipo vale el documento más reciente. Devuelve:
+ *  - faltan: tipos requeridos sin documento
+ *  - vencidos / porVencer: [{tipo, titulo, vence, dias}] (dias < 0 si ya venció); incluye documentos no requeridos con vencimiento
+ *  - completo: nada falta y nada está vencido
+ */
+export function estadoExpediente({ requeridos = [], eventos = [], hoy, avisoDias = DIAS_AVISO_VENCIMIENTO }) {
+  const docs = eventos.filter((e) => e.categoria === "documento" && !e.anulado)
+    .sort((a, b) => String(b.fecha_inicio).localeCompare(String(a.fecha_inicio)) || String(b.creado_at ?? "").localeCompare(String(a.creado_at ?? "")));
+  const vigentes = new Map();
+  for (const d of docs) {
+    const clave = d.tipo === "otro" ? `otro:${d.id}` : d.tipo;
+    if (!vigentes.has(clave)) vigentes.set(clave, d);
+  }
+  const faltan = requeridos.filter((t) => !vigentes.has(t));
+  const dias = (f) => Math.round((Date.parse(`${f}T12:00:00Z`) - Date.parse(`${hoy}T12:00:00Z`)) / 86400000);
+  const vencidos = [], porVencer = [];
+  for (const d of vigentes.values()) {
+    if (!d.fecha_vencimiento) continue;
+    const n = dias(d.fecha_vencimiento);
+    const item = { tipo: d.tipo, titulo: d.titulo, vence: d.fecha_vencimiento, dias: n };
+    if (n < 0) vencidos.push(item); else if (n <= avisoDias) porVencer.push(item);
+  }
+  vencidos.sort((a, b) => a.dias - b.dias); porVencer.sort((a, b) => a.dias - b.dias);
+  return { faltan, vencidos, porVencer, completo: !faltan.length && !vencidos.length };
 }
