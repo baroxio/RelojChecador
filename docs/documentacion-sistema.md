@@ -2,7 +2,7 @@
 
 Control de asistencia por WhatsApp para empresas mexicanas. El empleado registra entrada, salida y pausas desde su WhatsApp (con ubicación y selfie); el dueño o supervisor lo ve y lo corrige en un panel web instalable.
 
-Versión del panel: **2.2.0**. Actualizado: 2026-12-11. Este documento resume cómo está armado hoy; el detalle de cada parte está en los documentos enlazados al final.
+Versión del panel: **2.3.0**. Actualizado: 2026-12-23. Este documento resume cómo está armado hoy; el detalle de cada parte está en los documentos enlazados al final.
 
 ![Mapa de tecnologías](img/mapa-tecnologias.svg)
 
@@ -75,9 +75,14 @@ La línea de tiempo suma, sin duplicar, lo que el sistema ya sabía: fecha de in
 - **Funciones:** un push a `main` que toque `supabase/functions/**` corre las pruebas y despliega por GitHub Actions. A mano: `supabase functions deploy <nombre> --project-ref bclmvyifdxalnfxzjmyj --yes` (el webhook con `--no-verify-jwt`).
 - **Base de datos:** las migraciones de `supabase/migrations` se aplican a mano (SQL Editor o CLI).
 
+### 2.7 Sueldo del empleado
+Pestaña **Sueldo** junto a Checadas y Kárdex (`#/sueldo?empleado=ID`), **solo para dueño y administrador**: el supervisor y el rol «consulta» no la ven ni pueden leer la tabla. Guarda el historial de salario de cada trabajador: monto en pesos, cada cuánto se paga (diario, semanal, quincenal o mensual), **vigente desde** (puede ser pasada, para capturar historia, o futura, para un aumento programado), y un motivo opcional. Arriba se muestra el salario vigente hoy; en la lista, el cambio porcentual contra el anterior (solo si ambos están en la misma periodicidad).
+
+Los salarios no se editan ni se borran: solo se **anulan**, con motivo, y quedan marcados en el historial. Solo puede haber un salario por empleado y fecha de vigencia (uno anulado libera la fecha). Se escribe únicamente con las funciones `registrar_salario` y `anular_salario`; la primera deja además un movimiento «Sueldo registrado» o «Cambio de sueldo» en el kárdex **sin el monto**, porque el kárdex sí lo ve el supervisor. Los movimientos quedan en `bitacora` (que leen solo dueño y administrador). Tabla `empleado_salarios`, migración `20261223000100_salarios_empleado.sql`. El respaldo por archivo del panel **no incluye** salarios; sí van en el respaldo diario del NAS (la base completa).
+
 ## 3. Modelo de datos (resumen)
 
-Tablas principales: `empresas`, `sedes`, `geocercas`, `miembros` y `miembro_sedes`, `horarios` y `horario_dias`, `empleados`, `vinculos_whatsapp`, `invitaciones`, `consentimientos`, `sesiones_registro`, `registros`, `correcciones`, `kardex_eventos`, `medios`, `mensajes_whatsapp`, `numeros_whatsapp`, `bitacora`, `dias_festivos`. Detalle y diagrama en [`esquema-bd.md`](esquema-bd.md).
+Tablas principales: `empresas`, `sedes`, `geocercas`, `miembros` y `miembro_sedes`, `horarios` y `horario_dias`, `empleados`, `vinculos_whatsapp`, `invitaciones`, `consentimientos`, `sesiones_registro`, `registros`, `correcciones`, `kardex_eventos`, `empleado_salarios`, `medios`, `mensajes_whatsapp`, `numeros_whatsapp`, `bitacora`, `dias_festivos`. Detalle y diagrama en [`esquema-bd.md`](esquema-bd.md).
 
 Decisiones que conviene recordar:
 - **Multiempresa:** `empresa_id` en cada fila y llaves foráneas compuestas `(id, empresa_id)`; la base impide mezclar empresas.
@@ -90,7 +95,7 @@ Decisiones que conviene recordar:
 | Rol | Puede |
 |---|---|
 | Administrador de plataforma | Crear empresas y sus dueños. |
-| Dueño / admin | Todo en su empresa: usuarios, sedes, geocercas, horarios, empleados, correcciones, anular eventos del kárdex y decidir si se pide y guarda la selfie. |
+| Dueño / admin | Todo en su empresa (incluye ver y registrar el sueldo de cada trabajador): usuarios, sedes, geocercas, horarios, empleados, correcciones, anular eventos del kárdex y decidir si se pide y guarda la selfie. |
 | Supervisor | Ver y corregir solo las sedes que se le asignan; ver y agregar kárdex de esas sedes. |
 
 - RLS en todas las tablas; el supervisor ve solo sus sedes.
@@ -122,6 +127,7 @@ Los mensajes de servicio (respuestas dentro de las 24 h posteriores a un mensaje
 | Acción `administrar` | `tests/funciones/administrar.prueba.mjs` |
 | Esquema y RLS | `supabase/tests/esquema_prueba.sql` (en el SQL Editor) |
 | Respaldo | `bash tests/respaldo/prueba.sh` |
+| Sueldo (base y permisos) | `cd tests/importar && node salarios.prueba.mjs` (PGlite) |
 | Restaurar por archivo | `cd tests/importar && node prueba.mjs` (PGlite, Postgres real sin instalar nada; requiere `npm install @electric-sql/pglite`) |
 
 ## 7. Operación diaria
@@ -149,6 +155,7 @@ La versión se ve en el panel, en **Cuenta → Versión de la aplicación**, y v
 
 | Versión | Fecha | Qué trae |
 |---|---|---|
+| **2.3.0** | 2026-12-23 | Pestaña **Sueldo**: historial de salario por empleado (monto, periodicidad, vigente desde y motivo), visible solo para dueño y administrador. No se edita ni se borra, solo se anula con motivo; deja un movimiento en el kárdex sin el monto. Requiere la migración `20261223000100` (tabla `empleado_salarios` y funciones `registrar_salario` y `anular_salario`). |
 | **2.2.0** | 2026-12-11 | Administrar → **Respaldo**: el dueño o administrador descarga un archivo (`.json`) con empleados, registros, correcciones, horarios, sedes y kárdex de su empresa, para guardarlo en una PC o USB, y puede **restaurarlo** desde ese archivo. Restaurar solo agrega lo que falta (nunca cambia ni borra) y se puede repetir. El archivo lleva una huella que detecta si se dañó. No incluye selfies, adjuntos del kárdex ni usuarios del panel. Requiere la migración `20261211000200` (función `importar_respaldo`). |
 | 2.1.5+ | 2026-12-11 | Sin cambio de versión del panel: la selfie queda **apagada por defecto** en todas las empresas (migración `20261211000100`); cada empresa la activa si la pide. |
 | **2.1.5** | 2026-12-10 | Administrar → Lugares: el dueño o administrador decide si se pide y guarda la selfie, para toda la empresa y/o por sede («Igual que la empresa», «Sí» o «No»). Si se apaga, el bot ya no pide la foto y no se guarda ninguna; los registros anteriores conservan la suya. El supervisor no ve esta opción. |

@@ -672,6 +672,51 @@ document.querySelector("button.fila").click(); await esperar();
 assert.ok([...document.querySelectorAll("a")].some((a) => /#\/kardex\?empleado=/.test(a.getAttribute("href") ?? "")), "Equipo enlaza al Kárdex");
 console.log("OK Equipo: enlace al Kárdex del empleado");
 
+// 5-quater. Sueldo: historial por empleado (solo dueño/admin), registrar con validación y anular con motivo
+datos.empleado_salarios = [
+  { id: "s1", empresa_id: "emp", empleado_id: "e1", monto: 230, periodicidad: "diario", vigente_desde: "2026-01-01", motivo: "Ingreso", creado_at: "2026-01-01T10:00:00Z", anulado: false },
+  { id: "s2", empresa_id: "emp", empleado_id: "e1", monto: 253, periodicidad: "diario", vigente_desde: "2026-06-01", motivo: "Aumento por desempeño", creado_at: "2026-06-01T10:00:00Z", anulado: false },
+  { id: "s3", empresa_id: "emp", empleado_id: "e2", monto: 999, periodicidad: "diario", vigente_desde: "2026-01-01", motivo: null, creado_at: "2026-01-01T10:00:00Z", anulado: false },
+];
+location.hash = "#/sueldo?empleado=e1";
+window.dispatchEvent(new dom.window.Event("hashchange"));
+await esperar(120);
+t = texto();
+assert.match(t, /Historial de salario/);
+assert.match(t, /Salario vigente: \$253\.00 diarios/);
+assert.match(t, /\$230\.00 diarios/);
+assert.match(t, /\+10 %/, "muestra el aumento contra el salario anterior");
+assert.ok(!/999/.test(t), "solo el salario del empleado elegido");
+assert.equal(document.querySelector('.nav a[aria-current="page"]')?.dataset.ruta, "historial", "Sueldo resalta Historial en el menú");
+assert.ok([...document.querySelectorAll("a")].some((a) => a.textContent === "Sueldo"), "las pestañas incluyen Sueldo para el dueño");
+
+const botonS = (txt) => [...document.querySelectorAll("button")].find((b) => b.textContent.includes(txt));
+const enviarS = () => document.querySelector("form").dispatchEvent(new dom.window.Event("submit", { cancelable: true, bubbles: true }));
+botonS("Registrar salario").click(); await esperar();
+document.getElementById("s-monto").value = "";
+enviarS(); await esperar();
+assert.match(texto(), /Escribe el monto/, "valida el monto");
+assert.ok(!llamadas.some((c) => c[0] === "rpc" && c[1] === "registrar_salario"), "no manda nada si es inválido");
+document.getElementById("s-monto").value = "$1,250.50";
+document.getElementById("s-per").value = "semanal";
+document.getElementById("s-desde").value = "2026-12-01";
+document.getElementById("s-motivo").value = "Revisión anual";
+enviarS(); await esperar(120);
+const rpcSal = llamadas.find((c) => c[0] === "rpc" && c[1] === "registrar_salario");
+assert.ok(rpcSal && rpcSal[2].p_empleado === "e1" && rpcSal[2].p_monto === 1250.5 && rpcSal[2].p_periodicidad === "semanal" && rpcSal[2].p_vigente_desde === "2026-12-01" && rpcSal[2].p_motivo === "Revisión anual", "manda el salario por la función de la base");
+
+// anular (dos pasos, con motivo) por la función de la base
+[...document.querySelectorAll("button")].find((b) => b.textContent === "Anular").click(); await esperar();
+botonS("Anular salario").click(); await esperar();
+assert.match(texto(), /Escribe el motivo/);
+document.querySelector('textarea[aria-label="Motivo de la anulación"]').value = "Capturado con error";
+botonS("Anular salario").click(); await esperar();
+assert.ok(!llamadas.some((c) => c[0] === "rpc" && c[1] === "anular_salario"), "el primer clic solo pide confirmar");
+botonS("Confirmar anulación").click(); await esperar(120);
+const rpcAnul = llamadas.find((c) => c[0] === "rpc" && c[1] === "anular_salario");
+assert.ok(rpcAnul && rpcAnul[2].p_motivo === "Capturado con error" && typeof rpcAnul[2].p_id === "string");
+console.log("OK Sueldo: historial, vigente, variación, registrar con validación y anular con motivo");
+
 // 6. Texto de la base no se interpreta como HTML
 datos.empleados.push({ empresa_id: "emp", id: "e9", nombre: '<img src=x onerror="window.pwned=1">', telefono: "+523300000000", estado: "activo", sede_id: "s1" });
 location.hash = "#/hoy";

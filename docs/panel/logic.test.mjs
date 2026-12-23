@@ -510,3 +510,38 @@ test("respaldo por archivo: lotes y nombre del archivo", () => {
   assert.equal(nombreArchivoRespaldo("Café Ñandú", "2026-12-11"), "respaldo_cafe-nandu_2026-12-11.json");
   assert.equal(nombreArchivoRespaldo("***", "2026-12-11"), "respaldo_empresa_2026-12-11.json");
 });
+
+import { armarSalarios, formatearSalario, validarSalario, PERIODICIDADES_SALARIO } from "./logic.js";
+
+test("salarios: formato y validación", () => {
+  assert.match(formatearSalario(260, "diario"), /\$260\.00 diarios/);
+  assert.match(formatearSalario("12500.5", "mensual"), /\$12,500\.50 mensuales/);
+  assert.equal(formatearSalario("x", "diario"), "—");
+  assert.deepEqual(Object.keys(PERIODICIDADES_SALARIO), ["diario", "semanal", "quincenal", "mensual"]);
+  assert.equal(validarSalario({ monto: "260", periodicidad: "diario", vigente_desde: "2026-06-01" }), null);
+  assert.equal(validarSalario({ monto: "$1,250.50", periodicidad: "quincenal", vigente_desde: "2026-06-01" }), null);
+  assert.match(validarSalario({ monto: "", periodicidad: "diario", vigente_desde: "2026-06-01" }), /monto/);
+  assert.match(validarSalario({ monto: "0", periodicidad: "diario", vigente_desde: "2026-06-01" }), /monto/);
+  assert.match(validarSalario({ monto: "abc", periodicidad: "diario", vigente_desde: "2026-06-01" }), /monto/);
+  assert.match(validarSalario({ monto: "99999999", periodicidad: "diario", vigente_desde: "2026-06-01" }), /demasiado grande/);
+  assert.match(validarSalario({ monto: "10", periodicidad: "anual", vigente_desde: "2026-06-01" }), /cada cuánto/);
+  assert.match(validarSalario({ monto: "10", periodicidad: "diario", vigente_desde: "" }), /fecha/);
+});
+
+test("salarios: vigente, futuro, anulados y variación", () => {
+  const f = (id, monto, desde, extra = {}) => ({ id, monto, periodicidad: "diario", vigente_desde: desde, creado_at: `${desde}T10:00:00Z`, anulado: false, ...extra });
+  const filas = [f("a", 200, "2026-01-01"), f("b", 220, "2026-05-01"), f("x", 999, "2026-06-01", { anulado: true }), f("c", 242, "2027-01-01")];
+  const r = armarSalarios(filas, "2026-12-23");
+  assert.deepEqual(r.map((x) => x.id), ["c", "x", "b", "a"], "más reciente primero");
+  assert.equal(r.find((x) => x.id === "b").vigente, true);
+  assert.equal(r.filter((x) => x.vigente).length, 1);
+  assert.equal(r.find((x) => x.id === "c").futuro, true);
+  assert.equal(r.find((x) => x.id === "x").vigente, false, "un anulado nunca es el vigente");
+  assert.equal(r.find((x) => x.id === "b").variacion, 10);
+  assert.equal(r.find((x) => x.id === "c").variacion, 10, "el anulado no cuenta como salario anterior");
+  assert.equal(r.find((x) => x.id === "a").variacion, null);
+  const mixto = armarSalarios([f("a", 200, "2026-01-01"), { ...f("b", 6000, "2026-05-01"), periodicidad: "mensual" }], "2026-12-23");
+  assert.equal(mixto.find((x) => x.id === "b").variacion, null, "no se compara diario contra mensual");
+  assert.equal(armarSalarios([], "2026-12-23").length, 0);
+  assert.equal(armarSalarios([f("c", 242, "2027-01-01")], "2026-12-23")[0].vigente, false, "si solo hay futuros, aún no hay vigente");
+});

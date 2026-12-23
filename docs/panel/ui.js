@@ -8,6 +8,7 @@ import {
   PERIODOS, ETIQUETA_ESTADO_DIA, ENCABEZADOS_CSV_RESUMEN, ENCABEZADOS_CSV_DETALLE, aCSV, errorDePeriodo, filasCSVDetalle, filasCSVResumen, formatearHoras, periodoPredefinido, reporteAsistencia, sumarDias, totalesGenerales,
   CATEGORIAS_KARDEX, TIPOS_KARDEX, TIPOS_CON_CAMBIO, armarKardex, diasDeRango, etiquetaKardex, filtrarKardex, resumenKardex, rutaArchivoKardex, validarEventoKardex,
   NOMBRES_DIA, ZONAS_HORARIAS_MX, diferenciasEmpleado, validarDatosEmpleado, errorDeGeocerca, errorDeHorario, parsearCoordenadas, parsearVigencia, planearCambioHorario, resumenHorario,
+  PERIODICIDADES_SALARIO, armarSalarios, formatearSalario, validarSalario,
   FORMATO_RESPALDO, VERSION_RESPALDO, TABLAS_RESPALDO, ETIQUETA_TABLA_RESPALDO, lotesDeFilas, nombreArchivoRespaldo, validarRespaldo,
 } from "./logic.js";
 import { crearXlsx } from "./xlsx.js";
@@ -297,7 +298,7 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
   }
 
   // ---------- Rutas ----------
-  const RUTAS = { hoy: vistaHoy, equipo: vistaEquipo, historial: vistaHistorial, kardex: vistaKardex, correcciones: vistaCorrecciones, reportes: vistaReportes, administrar: vistaAdministrar, cuenta: vistaCuenta, mas: vistaCuenta };
+  const RUTAS = { hoy: vistaHoy, equipo: vistaEquipo, historial: vistaHistorial, kardex: vistaKardex, sueldo: vistaSueldo, correcciones: vistaCorrecciones, reportes: vistaReportes, administrar: vistaAdministrar, cuenta: vistaCuenta, mas: vistaCuenta };
 
   function rutear() {
     clearInterval(temporizador);
@@ -305,12 +306,13 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
     const [camino, consulta] = (location.hash || "#/hoy").replace(/^#\//, "").split("?");
     let nombre = RUTAS[camino] ? (camino === "mas" ? "cuenta" : camino) : "hoy";
     if (!estado.miembro && !["administrar", "cuenta"].includes(nombre)) nombre = "administrar";
+    if (nombre === "sueldo" && !puedeAdministrar()) nombre = "hoy";
     if (nombre === "administrar" && !(puedeAdministrar() || estado.plataforma)) nombre = estado.miembro ? "hoy" : "cuenta";
     const parametros = new URLSearchParams(consulta ?? "");
     estado.ruta += 1;
     const miRuta = estado.ruta;
     document.querySelectorAll(".nav a").forEach((a) => {
-      if (a.dataset.ruta === (nombre === "kardex" ? "historial" : nombre)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+      if (a.dataset.ruta === (["kardex", "sueldo"].includes(nombre) ? "historial" : nombre)) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     });
     const cont = document.getElementById("contenido");
     if (!cont) return; // la pantalla actual no tiene contenido (por ejemplo, el cambio de contraseña)
@@ -1660,11 +1662,146 @@ export function iniciarApp({ sb, url, key, raiz, avisos }) {
     await cargar();
   }
 
+  // ---------- Sueldo (solo dueño y administrador) ----------
+  async function vistaSueldo(cont, ctx) {
+    let empleados = [];
+    let empleadoId = ctx.parametros?.get("empleado") ?? "";
+    let filas = [];
+    const selEmp = h("select", { class: "entrada", id: "s-emp", "aria-label": "Trabajador" });
+    const espacioForm = h("div", {});
+    const lista = h("div", {});
+    const vigenteZona = h("div", {});
+    cont.replaceChildren(
+      h("div", { class: "cabecera" },
+        h("div", { class: "cabecera__texto" }, h("h1", {}, "Sueldo"), h("p", {}, "Historial de salario del trabajador. Solo lo ven el dueño y los administradores.")),
+        h("div", { class: "cabecera__acciones" },
+          h("button", { class: "boton boton--primario", type: "button", id: "s-agregar", onclick: () => formulario() }, icono("agregar"), "Registrar salario"))),
+      pestanasHistorial("sueldo", () => empleadoId),
+      h("div", { class: "formulario", style: "margin-bottom:.75rem" },
+        h("div", { class: "campo" }, h("label", { for: "s-emp" }, "Trabajador"), selEmp)),
+      espacioForm, vigenteZona, lista);
+
+    const empleadoActual = () => empleados.find((e) => e.id === empleadoId);
+    const hoyLocal = () => fechaLocal(new Date(), tzPorSede()[empleadoActual()?.sede_id] ?? "America/Mexico_City");
+    const fmtFecha = (f) => new Intl.DateTimeFormat("es-MX", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${f}T12:00:00Z`)).replace(/\./g, "");
+
+    async function cargar() {
+      espacioForm.replaceChildren(); vigenteZona.replaceChildren();
+      if (!empleadoId || !empleadoActual()) {
+        lista.replaceChildren(h("div", { class: "vacio" }, h("p", {}, "Elige un trabajador para ver su historial de salario.")));
+        return;
+      }
+      lista.replaceChildren(esqueletos(3));
+      try {
+        filas = await q(sb.from("empleado_salarios").select("*").eq("empleado_id", empleadoId).order("vigente_desde", { ascending: false }).order("creado_at", { ascending: false }).limit(500));
+        if (!ctx.vigente()) return;
+        pintar();
+      } catch (err) { if (ctx.vigente()) lista.replaceChildren(bloqueError(err, cargar)); }
+    }
+
+    function pintar() {
+      const items = armarSalarios(filas, hoyLocal());
+      const actual = items.find((x) => x.vigente);
+      vigenteZona.replaceChildren(h("div", { class: "resumen", style: "margin:.25rem 0 .5rem" },
+        h("div", { class: "chip chip--ok", id: "s-vigente" }, actual ? `Salario vigente: ${formatearSalario(actual.monto, actual.periodicidad)} (desde ${fmtFecha(actual.vigente_desde)})` : "Sin salario vigente registrado")));
+      if (!items.length) {
+        lista.replaceChildren(h("div", { class: "vacio" }, h("h2", {}, "Sin salarios registrados"), h("p", {}, "Usa «Registrar salario» para guardar el primero.")));
+        return;
+      }
+      lista.replaceChildren(h("ul", { class: "lista" }, items.map(fila)));
+    }
+
+    function fila(it) {
+      const zona = h("div", {});
+      const variacion = it.variacion == null || it.anulado ? null : `${it.variacion > 0 ? "+" : ""}${String(it.variacion).replace(".", ",")} %`;
+      const meta = [`desde ${fmtFecha(it.vigente_desde)}`, variacion, it.motivo].filter(Boolean).join(" · ");
+      const anular = !it.anulado ? h("button", { class: "boton boton--secundario boton--chico", type: "button", onclick: () => formularioAnular(it, zona) }, "Anular") : null;
+      return h("li", {},
+        h("div", { class: "renglon" },
+          h("strong", { class: "renglon__titulo", style: it.anulado ? "text-decoration:line-through; opacity:.6" : "" }, formatearSalario(it.monto, it.periodicidad)),
+          h("span", { class: "renglon__texto fila__sub", title: meta }, meta),
+          it.vigente && h("span", { class: "chip chip--ok" }, "Vigente"),
+          it.futuro && h("span", { class: "chip chip--aviso" }, "Programado"),
+          it.anulado && h("span", { class: "chip chip--rojo" }, "Anulado"),
+          anular),
+        it.anulado && h("div", { class: "renglon__detalle fila__sub", style: "white-space:pre-wrap" }, `Anulado: ${it.motivo_anulacion ?? ""}`),
+        h("div", { class: "renglon__detalle" }, zona));
+    }
+
+    function formularioAnular(it, zona) {
+      if (zona.firstChild) { zona.replaceChildren(); return; }
+      const motivo = h("textarea", { class: "entrada", maxlength: "300", "aria-label": "Motivo de la anulación", placeholder: "¿Por qué se anula? (queda guardado)" });
+      const error = h("div", { class: "error-campo", role: "alert", hidden: true });
+      let confirmando = false;
+      const boton = h("button", { class: "boton boton--peligro boton--chico", type: "button" }, "Anular salario");
+      boton.addEventListener("click", async () => {
+        error.hidden = true;
+        if (motivo.value.trim().length < 5) { error.textContent = "Escribe el motivo (al menos unas palabras)."; error.hidden = false; return; }
+        if (!confirmando) { confirmando = true; boton.textContent = "Confirmar anulación"; setTimeout(() => { confirmando = false; boton.textContent = "Anular salario"; }, 5000); return; }
+        boton.disabled = true; boton.setAttribute("aria-busy", "true");
+        try {
+          await q(sb.rpc("anular_salario", { p_id: it.id, p_motivo: motivo.value.trim() }));
+          avisar("Salario anulado. Se conserva en el historial."); await cargar();
+        } catch (err) { error.textContent = mensajeDeError(err); error.hidden = false; boton.disabled = false; boton.removeAttribute("aria-busy"); }
+      });
+      zona.replaceChildren(h("div", { class: "formulario" }, h("div", { class: "campo" }, motivo), error,
+        h("div", { class: "formulario__acciones" }, boton, h("button", { class: "boton boton--secundario boton--chico", type: "button", onclick: () => zona.replaceChildren() }, "Cancelar"))));
+      motivo.focus();
+    }
+
+    function formulario() {
+      if (espacioForm.firstChild) { espacioForm.replaceChildren(); return; }
+      if (!empleadoActual()) { avisar("Primero elige un trabajador.", "error"); return; }
+      const monto = h("input", { class: "entrada", id: "s-monto", inputmode: "decimal", placeholder: "Por ejemplo: 260" });
+      const periodicidad = h("select", { class: "entrada", id: "s-per" }, Object.entries(PERIODICIDADES_SALARIO).map(([v, t]) => h("option", { value: v }, t)));
+      const desde = h("input", { class: "entrada", id: "s-desde", type: "date", value: hoyLocal() });
+      const motivo = h("input", { class: "entrada", id: "s-motivo", maxlength: "500", placeholder: "Motivo (opcional): ingreso, aumento por desempeño…" });
+      const error = h("div", { class: "error-campo", role: "alert", hidden: true });
+      const guardar = h("button", { class: "boton boton--primario", type: "submit", id: "s-guardar" }, "Guardar salario");
+      const form = h("form", { class: "formulario", novalidate: true, onsubmit: async (ev) => {
+        ev.preventDefault(); error.hidden = true;
+        const datos = { monto: monto.value, periodicidad: periodicidad.value, vigente_desde: desde.value };
+        const falla = validarSalario(datos);
+        if (falla) { error.textContent = falla; error.hidden = false; return; }
+        guardar.disabled = true; guardar.setAttribute("aria-busy", "true");
+        try {
+          await q(sb.rpc("registrar_salario", {
+            p_empleado: empleadoId, p_monto: Number(String(monto.value).replace(/[$,\s]/g, "")), p_periodicidad: periodicidad.value,
+            p_vigente_desde: desde.value, p_motivo: motivo.value.trim() || null }));
+          avisar("Salario guardado. También quedó anotado en el kárdex (sin el monto)."); await cargar();
+        } catch (err) {
+          error.textContent = err?.code === "23505" ? "Ya hay un salario con esa fecha de vigencia. Anúlalo primero o usa otra fecha." : mensajeDeError(err);
+          error.hidden = false; guardar.disabled = false; guardar.removeAttribute("aria-busy");
+        }
+      } },
+        h("h2", {}, `Registrar salario de ${empleadoActual().nombre}`),
+        h("div", { class: "cuadricula cuadricula--2" },
+          h("div", { class: "campo" }, h("label", { for: "s-monto" }, "Monto (MXN)"), monto),
+          h("div", { class: "campo" }, h("label", { for: "s-per" }, "Se paga"), periodicidad)),
+        h("div", { class: "campo" }, h("label", { for: "s-desde" }, "Vigente desde"), desde),
+        h("div", { class: "campo" }, h("label", { for: "s-motivo" }, "Motivo"), motivo),
+        error,
+        h("div", { class: "formulario__acciones" }, guardar,
+          h("button", { class: "boton boton--secundario", type: "button", onclick: () => espacioForm.replaceChildren() }, "Cancelar")));
+      espacioForm.replaceChildren(form);
+      monto.focus();
+    }
+
+    try {
+      empleados = await q(sb.from("empleados").select("id,nombre,sede_id,estado").eq("empresa_id", eid()).order("nombre"));
+    } catch (err) { if (ctx.vigente()) cont.replaceChildren(bloqueError(err, () => vistaSueldo(cont, ctx))); return; }
+    if (!ctx.vigente()) return;
+    selEmp.replaceChildren(h("option", { value: "" }, "Elige un trabajador"),
+      ...empleados.map((e) => h("option", { value: e.id, selected: e.id === empleadoId }, e.estado === "baja" ? `${e.nombre} (baja)` : e.nombre)));
+    selEmp.addEventListener("change", () => { empleadoId = selEmp.value; cargar(); });
+    await cargar();
+  }
+
   // Dos pestañas hermanas: las checadas del trabajador (Historial) y su expediente (Kárdex).
   function pestanasHistorial(actual, empleadoDe) {
     const enlace = (id, texto) => h("a", { class: "boton boton--secundario boton--chico", "aria-pressed": String(actual === id),
       href: `#/${id}`, onclick: (ev) => { const e = empleadoDe(); if (e) { ev.preventDefault(); location.hash = `#/${id}?empleado=${encodeURIComponent(e)}`; } } }, texto);
-    return h("div", { class: "resumen" }, enlace("historial", "Checadas"), enlace("kardex", "Kárdex"));
+    return h("div", { class: "resumen" }, enlace("historial", "Checadas"), enlace("kardex", "Kárdex"), puedeAdministrar() && enlace("sueldo", "Sueldo"));
   }
 
   // ---------- Administrar ----------

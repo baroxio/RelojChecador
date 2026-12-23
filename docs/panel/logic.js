@@ -894,3 +894,44 @@ export function validarRespaldo(obj, empresaId) {
   }
   return { ok: true, conteos, creado: obj.creado ?? null, empresa: obj.empresa };
 }
+
+// ---------- Historial de salario ----------
+export const PERIODICIDADES_SALARIO = { diario: "Diario", semanal: "Semanal", quincenal: "Quincenal", mensual: "Mensual" };
+const PLURAL_PERIODICIDAD = { diario: "diarios", semanal: "semanales", quincenal: "quincenales", mensual: "mensuales" };
+
+/** «$260.00 diarios». */
+export function formatearSalario(monto, periodicidad) {
+  const n = Number(monto);
+  if (!Number.isFinite(n)) return "—";
+  const dinero = new Intl.NumberFormat("es-MX", { style: "currency", currency: "MXN" }).format(n);
+  return `${dinero} ${PLURAL_PERIODICIDAD[periodicidad] ?? ""}`.trim();
+}
+
+/** Revisa lo capturado antes de mandarlo. Devuelve null si está bien, o un mensaje para el usuario. */
+export function validarSalario({ monto, periodicidad, vigente_desde }) {
+  const n = Number(String(monto ?? "").replace(/[$,\s]/g, ""));
+  if (!String(monto ?? "").trim() || !Number.isFinite(n) || n <= 0) return "Escribe el monto del salario (mayor que cero).";
+  if (n >= 10000000) return "El monto es demasiado grande; revísalo.";
+  if (!PERIODICIDADES_SALARIO[periodicidad]) return "Elige cada cuánto se paga ese monto.";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(vigente_desde ?? "")) return "Indica desde qué fecha vale este salario.";
+  return null;
+}
+
+/**
+ * Ordena el historial (más reciente primero) y marca cuál es el vigente hoy.
+ * `variacion` es el cambio porcentual contra el salario anterior, solo cuando ambos están en la misma periodicidad.
+ */
+export function armarSalarios(filas, hoy) {
+  const validas = (filas ?? []).filter((f) => !f.anulado).sort((a, b) => a.vigente_desde.localeCompare(b.vigente_desde) || a.creado_at.localeCompare(b.creado_at));
+  const vigente = [...validas].reverse().find((f) => f.vigente_desde <= hoy) ?? null;
+  const variacion = new Map();
+  validas.forEach((f, i) => {
+    const previa = validas[i - 1];
+    if (previa && previa.periodicidad === f.periodicidad && Number(previa.monto) > 0) {
+      variacion.set(f.id, Math.round(((Number(f.monto) - Number(previa.monto)) / Number(previa.monto)) * 1000) / 10);
+    }
+  });
+  return [...(filas ?? [])]
+    .sort((a, b) => b.vigente_desde.localeCompare(a.vigente_desde) || b.creado_at.localeCompare(a.creado_at))
+    .map((f) => ({ ...f, vigente: vigente?.id === f.id, futuro: !f.anulado && f.vigente_desde > hoy, variacion: variacion.get(f.id) ?? null }));
+}
